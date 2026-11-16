@@ -33,7 +33,7 @@ main() {
     "build_boost"
   add_repo "aspen" \
     "https://www.github.com/spiretrading/aspen" \
-    "e9cc5e642c11e2d6f869a4db17830bea337c92a5" 1 \
+    "dfaba7374e6f5d38a59b4eab926940508b540621" 1 \
     "build_aspen"
   add_repo "viper" \
     "https://www.github.com/spiretrading/viper" \

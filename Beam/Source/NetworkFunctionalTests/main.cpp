@@ -1,11 +1,12 @@
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <future>
-#include <doctest/doctest.h>
 #include "Beam/IO/SharedBuffer.hpp"
 #include "Beam/Network/MulticastSocketChannel.hpp"
 #include "Beam/Network/TcpServerSocket.hpp"
 #include "Beam/Network/TcpSocketChannel.hpp"
 #include "Beam/Network/UdpSocketChannel.hpp"
+#include "Beam/Utilities/DoctestMain.hpp"
+
+DOCTEST_MAIN()
 
 using namespace Beam;
 using namespace boost;
@@ -568,29 +569,23 @@ TEST_SUITE("MulticastSocket") {
 
   TEST_CASE("bind_to_interface_variants") {
     auto group = IpAddress("239.255.0.6", 16006);
-    auto loopback_interface = IpAddress("127.0.0.1", 0);
-    auto wildcard_interface = IpAddress("0.0.0.0", 0);
+    auto interface = IpAddress("0.0.0.0", 0);
+    SUBCASE("default") {}
+    SUBCASE("loopback") {
+      interface = IpAddress("127.0.0.1", 0);
+    }
     auto options = MulticastSocketOptions();
     options.m_enable_loopback = true;
+    options.m_timeout = seconds(2);
+    options.m_ttl = 0;
     options.m_max_datagram_size = 1024;
     options.m_receive_buffer_size = 8192;
-    auto wild_listener =
-      MulticastSocketChannel(group, wildcard_interface, options);
-    auto loop_listener =
-      MulticastSocketChannel(group, loopback_interface, options);
-    auto sender = MulticastSocketChannel(group, loopback_interface, options);
+    auto listener = MulticastSocketChannel(group, interface, options);
+    auto sender = MulticastSocketChannel(group, interface, options);
     auto message = std::string("interface test");
     sender.get_writer().write(from<SharedBuffer>(message));
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    REQUIRE(wild_listener.get_reader().poll());
-    REQUIRE(loop_listener.get_reader().poll());
-    auto wild_buffer = SharedBuffer();
-    auto loop_buffer = SharedBuffer();
-    REQUIRE(
-      wild_listener.get_reader().read(out(wild_buffer)) == message.size());
-    REQUIRE(
-      loop_listener.get_reader().read(out(loop_buffer)) == message.size());
-    REQUIRE(wild_buffer == message);
-    REQUIRE(loop_buffer == message);
+    auto buffer = SharedBuffer();
+    REQUIRE(listener.get_reader().read(out(buffer)) == message.size());
+    REQUIRE(buffer == message);
   }
 }

@@ -1,5 +1,7 @@
 #ifndef BEAM_SERVICE_PROTOCOL_CLIENT_HANDLER_HPP
 #define BEAM_SERVICE_PROTOCOL_CLIENT_HANDLER_HPP
+#include <concepts>
+#include <functional>
 #include <mutex>
 #include <utility>
 #include "Beam/IO/Connection.hpp"
@@ -54,6 +56,18 @@ namespace Beam {
       ServiceProtocolClientHandler(
         BF&& builder, ReconnectHandler reconnect_handler);
 
+      /**
+       * Constructs a handler with a one time initializer for the first client.
+       * @param builder Builds the initial and subsequent clients.
+       * @param reconnect_handler Receives the new client on each reconnection.
+       * @param initialize Receives the first client and its service slots.
+       *        The message loop starts after this callback returns.
+       */
+      template<Initializes<B> BF, typename F>
+      ServiceProtocolClientHandler(BF&& builder,
+        ReconnectHandler reconnect_handler, F&& initialize) requires
+          std::invocable<F, Client&, ServiceSlots<Client>&>;
+
       ~ServiceProtocolClientHandler();
 
       /** Returns the slots used by the ServiceProtocolClients. */
@@ -95,11 +109,25 @@ namespace Beam {
   template<Initializes<B> BF>
   ServiceProtocolClientHandler<B>::ServiceProtocolClientHandler(
       BF&& builder, ReconnectHandler reconnect_handler)
+    : ServiceProtocolClientHandler(std::forward<BF>(builder),
+        std::move(reconnect_handler), [] (Client&, ServiceSlots<Client>&) {}) {}
+
+  template<typename B>
+  template<Initializes<B> BF, typename F>
+  ServiceProtocolClientHandler<B>::ServiceProtocolClientHandler(
+      BF&& builder, ReconnectHandler reconnect_handler, F&& initialize) requires
+        std::invocable<F, Client&, ServiceSlots<Client>&>
       : m_builder(std::forward<BF>(builder)),
         m_reconnect_handler(std::move(reconnect_handler)),
         m_client(m_builder->make_client(m_slots)) {
-    m_message_handler =
-      spawn(std::bind_front(&ServiceProtocolClientHandler::message_loop, this));
+    try {
+      std::invoke(std::forward<F>(initialize), *m_client, m_slots);
+      m_message_handler = spawn(
+        std::bind_front(&ServiceProtocolClientHandler::message_loop, this));
+    } catch(...) {
+      close();
+      throw;
+    }
   }
 
   template<typename B>

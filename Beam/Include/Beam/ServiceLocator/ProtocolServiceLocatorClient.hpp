@@ -113,7 +113,6 @@ namespace Beam {
       std::uint64_t m_generation;
       std::string m_username;
       std::string m_password;
-      ServiceProtocolClientHandler<B> m_client_handler;
       std::string m_session_id;
       DirectoryEntry m_account;
       std::vector<DirectoryEntry> m_account_update_snapshot;
@@ -123,6 +122,7 @@ namespace Beam {
       std::unordered_map<std::string, ServiceSubscription> m_subscriptions;
       std::exception_ptr m_exception;
       RoutineTaskQueue m_tasks;
+      ServiceProtocolClientHandler<B> m_client_handler;
       OpenState m_open_state;
 
       ProtocolServiceLocatorClient(
@@ -130,6 +130,7 @@ namespace Beam {
       ProtocolServiceLocatorClient& operator =(
         const ProtocolServiceLocatorClient&) = delete;
       std::uint64_t get_generation(const ServiceProtocolClient& client) const;
+      void register_slots(Out<ServiceSlots<ServiceProtocolClient>> slots);
       void login(ServiceProtocolClient& client);
       void login_from_session(ServiceProtocolClient& client,
         const std::string& session_id, unsigned int key);
@@ -151,27 +152,14 @@ BEAM_SUPPRESS_THIS_INITIALIZER()
             m_generation(0),
             m_username(std::move(username)),
             m_password(std::move(password)),
+            m_account_update_publisher(std::in_place),
             m_client_handler(std::forward<BF>(client_builder), std::bind_front(
-              &ProtocolServiceLocatorClient::on_reconnect, this)),
-            m_account_update_publisher(std::in_place) {
+              &ProtocolServiceLocatorClient::on_reconnect, this),
+              [this] (auto& client, auto& slots) {
+                register_slots(out(slots));
+                login(client);
+              }) {
 BEAM_UNSUPPRESS_THIS_INITIALIZER()
-    ServiceLocatorServices::register_service_locator_services(
-      out(m_client_handler.get_slots()));
-    ServiceLocatorServices::register_service_locator_messages(
-      out(m_client_handler.get_slots()));
-    add_message_slot<ServiceLocatorServices::AccountUpdateMessage>(
-      out(m_client_handler.get_slots()),
-      std::bind_front(&ProtocolServiceLocatorClient::on_account_update, this));
-    add_message_slot<ServiceLocatorServices::ServiceAvailabilityMessage>(
-      out(m_client_handler.get_slots()), std::bind_front(
-        &ProtocolServiceLocatorClient::on_service_availability, this));
-    try {
-      auto client = m_client_handler.get_client();
-      login(*client);
-    } catch(const std::exception&) {
-      close();
-      throw;
-    }
   } catch(const AuthenticationException&) {
     throw;
   } catch(const std::exception&) {
@@ -186,27 +174,14 @@ BEAM_UNSUPPRESS_THIS_INITIALIZER()
 BEAM_SUPPRESS_THIS_INITIALIZER()
       try : m_connection(nullptr),
             m_generation(0),
+            m_account_update_publisher(std::in_place),
             m_client_handler(std::forward<BF>(client_builder), std::bind_front(
-              &ProtocolServiceLocatorClient::on_reconnect, this)),
-            m_account_update_publisher(std::in_place) {
+              &ProtocolServiceLocatorClient::on_reconnect, this),
+              [this, &session_id, key] (auto& client, auto& slots) {
+                register_slots(out(slots));
+                login_from_session(client, session_id, key);
+              }) {
 BEAM_UNSUPPRESS_THIS_INITIALIZER()
-    ServiceLocatorServices::register_service_locator_services(
-      out(m_client_handler.get_slots()));
-    ServiceLocatorServices::register_service_locator_messages(
-      out(m_client_handler.get_slots()));
-    add_message_slot<ServiceLocatorServices::AccountUpdateMessage>(
-      out(m_client_handler.get_slots()),
-      std::bind_front(&ProtocolServiceLocatorClient::on_account_update, this));
-    add_message_slot<ServiceLocatorServices::ServiceAvailabilityMessage>(
-      out(m_client_handler.get_slots()), std::bind_front(
-        &ProtocolServiceLocatorClient::on_service_availability, this));
-    try {
-      auto client = m_client_handler.get_client();
-      login_from_session(*client, session_id, key);
-    } catch(const std::exception&) {
-      close();
-      throw;
-    }
   } catch(const AuthenticationException&) {
     throw;
   } catch(const std::exception&) {
@@ -565,6 +540,18 @@ BEAM_UNSUPPRESS_THIS_INITIALIZER()
       return 0;
     }
     return m_generation;
+  }
+
+  template<typename B>
+  void ProtocolServiceLocatorClient<B>::register_slots(
+      Out<ServiceSlots<ServiceProtocolClient>> slots) {
+    ServiceLocatorServices::register_service_locator_services(slots);
+    ServiceLocatorServices::register_service_locator_messages(slots);
+    add_message_slot<ServiceLocatorServices::AccountUpdateMessage>(slots,
+      std::bind_front(&ProtocolServiceLocatorClient::on_account_update, this));
+    add_message_slot<ServiceLocatorServices::ServiceAvailabilityMessage>(slots,
+      std::bind_front(&ProtocolServiceLocatorClient::on_service_availability,
+        this));
   }
 
   template<typename B>

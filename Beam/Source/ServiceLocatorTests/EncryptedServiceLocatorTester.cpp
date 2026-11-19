@@ -1,3 +1,5 @@
+#include <atomic>
+#include <functional>
 #include <doctest/doctest.h>
 #include "Beam/IO/ChannelAdapterServerConnection.hpp"
 #include "Beam/IO/LocalServerConnection.hpp"
@@ -58,9 +60,10 @@ namespace {
       LocalServiceLocatorDataStore m_store;
       LocalServerConnection m_listener;
       Queue<std::shared_ptr<Channel>> m_accepted;
+      std::atomic_int m_connection_attempts = 0;
       std::optional<Container> m_container;
 
-      Fixture()
+      explicit Fixture(std::function<void (ServerChannel&)> on_accept = {})
           : m_keys(make_keys()) {
         m_container.emplace(init(&m_store),
           init(&m_listener, [=, this] (std::unique_ptr<Channel> channel) {
@@ -70,12 +73,16 @@ namespace {
                 init(&transport->get_writer())),
               AesGcmServerConfig(m_keys.m_private_key));
             m_accepted.push(transport);
+            if(on_accept) {
+              on_accept(*encrypted);
+            }
             return encrypted;
           }), [] { return std::make_shared<TriggerTimer>(); });
       }
 
       auto make_builder(const AesGcmClientConfig& encryption) {
         return Builder([=, this] {
+          ++m_connection_attempts;
           auto channel =
             std::make_unique<LocalClientChannel>("encrypted", m_listener);
           auto reader = &channel->get_reader();
@@ -143,6 +150,26 @@ TEST_SUITE("EncryptedServiceLocator") {
       AesGcmClientConfig(keys.m_public_key))), ConnectException);
     auto client = fixture.make_client();
     REQUIRE(client->get_account().m_name == "root");
+  }
+
+  TEST_CASE("disconnect_during_initial_login") {
+    auto received_login = std::atomic_bool(false);
+    auto fixture = Fixture([&] (Fixture::ServerChannel& channel) {
+      auto login = SharedBuffer();
+      received_login = channel.get_reader().read(out(login)) != 0;
+      channel.get_connection().close();
+    });
+    SUBCASE("password") {
+      REQUIRE_THROWS_AS(fixture.make_client(), ConnectException);
+    }
+    SUBCASE("session") {
+      auto builder = fixture.make_builder(
+        AesGcmClientConfig(fixture.m_keys.m_public_key));
+      REQUIRE_THROWS_AS(Fixture::Client("session", 123U, builder),
+        ConnectException);
+    }
+    REQUIRE(received_login.load());
+    REQUIRE(fixture.m_connection_attempts.load() == 1);
   }
 
 }

@@ -1,6 +1,8 @@
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <thread>
+#include <vector>
 #include <doctest/doctest.h>
 #include "Beam/Routines/Scheduler.hpp"
 
@@ -193,6 +195,43 @@ TEST_SUITE("ConditionVariable") {
       wait(consumer);
       REQUIRE(owns_lock);
     }
+  }
+
+  TEST_CASE("timed_wait_contention") {
+    auto condition = std::condition_variable();
+    auto mutex = std::mutex();
+    auto is_held = false;
+    auto is_stopped = std::atomic_bool(false);
+    auto count = std::atomic_int(0);
+    auto routines = std::vector<Routine::Id>();
+    for(auto i = 0; i != 500; ++i) {
+      routines.push_back(spawn([&] {
+        while(true) {
+          auto lock = std::unique_lock(mutex);
+          while(is_held && !is_stopped) {
+            condition.wait_for(lock, milliseconds(5));
+          }
+          if(is_stopped) {
+            return;
+          }
+          is_held = true;
+          lock.unlock();
+          ++count;
+          lock.lock();
+          is_held = false;
+          condition.notify_one();
+        }
+      }));
+    }
+    std::this_thread::sleep_for(seconds(1));
+    auto start = count.load();
+    std::this_thread::sleep_for(seconds(1));
+    auto progress = count - start;
+    is_stopped = true;
+    for(auto routine : routines) {
+      wait(routine);
+    }
+    REQUIRE(progress > 5000);
   }
 #endif
 

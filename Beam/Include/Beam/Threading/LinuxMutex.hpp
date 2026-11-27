@@ -8,16 +8,17 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <system_error>
 #include <dlfcn.h>
 #include <elf.h>
 #include <link.h>
 #include <poll.h>
 #include <pthread.h>
-#include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/timerfd.h>
 #include <unistd.h>
+#include <boost/intrusive/set.hpp>
 #include "Beam/Threading/NativeConditionVariable.hpp"
 #include "Beam/Utilities/DllExport.hpp"
 
@@ -43,6 +44,7 @@ namespace Beam::Details {
         void* m_key;
         Routine* m_routine;
         Waiter* m_next;
+        Waiter** m_entry;
         NativeConditionVariable m_notification;
         std::atomic_bool m_is_notified;
         bool m_is_suspended;
@@ -50,10 +52,25 @@ namespace Beam::Details {
         int m_result;
         clockid_t m_clock;
         timespec m_deadline;
-        bool m_is_timed;
+        pthread_mutex_t* m_mutex;
+        Waiter* m_successor;
+        Waiter* m_tail;
+        boost::intrusive::set_member_hook<> m_hook;
 
         Waiter(void* key, Routine* routine);
       };
+      struct DeadlineOrder {
+        bool operator ()(const Waiter& left, const Waiter& right) const;
+      };
+      struct MutexOrder {
+        bool operator ()(const Waiter& left, const Waiter& right) const;
+      };
+      using Hook = boost::intrusive::member_hook<
+        Waiter, boost::intrusive::set_member_hook<>, &Waiter::m_hook>;
+      using DeadlineSet = boost::intrusive::multiset<
+        Waiter, Hook, boost::intrusive::compare<DeadlineOrder>>;
+      using ExpiredSet = boost::intrusive::set<
+        Waiter, Hook, boost::intrusive::compare<MutexOrder>>;
       template<clockid_t C>
       struct Clock {
         static constexpr auto is_steady = C == CLOCK_MONOTONIC;
@@ -93,7 +110,9 @@ namespace Beam::Details {
         std::array<Bucket, 64> m_mutexes;
         std::array<Bucket, 64> m_conditions;
         std::array<Bucket, 64> m_initializers;
-        int m_event = -1;
+        NativeMutex m_timer_mutex;
+        std::array<DeadlineSet, 2> m_deadlines;
+        ExpiredSet m_expired;
         std::array<int, 2> m_timers = {-1, -1};
       };
       class Guard {
@@ -112,6 +131,8 @@ namespace Beam::Details {
       static Bucket& get_bucket(std::array<Bucket, 64>& buckets, void* key);
       static std::uintptr_t enter(pthread_mutex_t* mutex);
       static void leave(pthread_mutex_t* mutex, std::uintptr_t state);
+      static void link(Bucket& bucket, Waiter& waiter);
+      static void unlink(Waiter& waiter);
       static void suspend(Waiter& waiter,
         std::unique_lock<NativeMutex>& bucket_lock);
       static Routine* notify(Bucket& bucket, void* key);
@@ -134,6 +155,9 @@ namespace Beam::Details {
       static int notify_all(pthread_cond_t* condition) noexcept;
       static int once(pthread_once_t* flag, void (*initialize)());
       static void complete(ActiveOnce& active, Bucket& bucket);
+      static void arm(std::size_t index);
+      static void expire(Waiter& waiter, Waiter*& routines);
+      static void release(Waiter& waiter);
       static void* run_timers(void*);
       static bool precedes(const timespec& left, const timespec& right);
       static void patch(const dl_phdr_info& module);
@@ -185,6 +209,7 @@ namespace Beam::Details {
     : m_key(key),
       m_routine(routine),
       m_next(nullptr),
+      m_entry(nullptr),
       m_notification(),
       m_is_notified(false),
       m_is_suspended(false),
@@ -192,7 +217,19 @@ namespace Beam::Details {
       m_result(0),
       m_clock(CLOCK_REALTIME),
       m_deadline(),
-      m_is_timed(false) {}
+      m_mutex(nullptr),
+      m_successor(nullptr),
+      m_tail(nullptr) {}
+
+  inline bool LinuxMutex::DeadlineOrder::operator ()(
+      const Waiter& left, const Waiter& right) const {
+    return precedes(left.m_deadline, right.m_deadline);
+  }
+
+  inline bool LinuxMutex::MutexOrder::operator ()(
+      const Waiter& left, const Waiter& right) const {
+    return std::less()(left.m_mutex, right.m_mutex);
+  }
 
   template<clockid_t C>
   std::chrono::time_point<LinuxMutex::Clock<C>,
@@ -285,6 +322,22 @@ namespace Beam::Details {
   inline void LinuxMutex::leave(pthread_mutex_t* mutex, std::uintptr_t state) {
     std::atomic_ref(mutex->__data.__list.__prev).store(
       reinterpret_cast<__pthread_list_t*>(state), std::memory_order_release);
+  }
+
+  inline void LinuxMutex::link(Bucket& bucket, Waiter& waiter) {
+    waiter.m_next = bucket.m_waiters;
+    waiter.m_entry = &bucket.m_waiters;
+    if(waiter.m_next) {
+      waiter.m_next->m_entry = &waiter.m_next;
+    }
+    bucket.m_waiters = &waiter;
+  }
+
+  inline void LinuxMutex::unlink(Waiter& waiter) {
+    *waiter.m_entry = waiter.m_next;
+    if(waiter.m_next) {
+      waiter.m_next->m_entry = waiter.m_entry;
+    }
   }
 
   inline void LinuxMutex::suspend(Waiter& waiter,
@@ -530,13 +583,11 @@ namespace Beam::Details {
     if(routine && deadline) {
       static auto started = [] {
         auto& state = get_state();
-        state.m_event = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
         state.m_timers[0] = timerfd_create(
           CLOCK_REALTIME, TFD_CLOEXEC | TFD_NONBLOCK);
         state.m_timers[1] = timerfd_create(
           CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
-        if(state.m_event == -1 || state.m_timers[0] == -1 ||
-            state.m_timers[1] == -1) {
+        if(state.m_timers[0] == -1 || state.m_timers[1] == -1) {
           std::terminate();
         }
         auto thread = pthread_t();
@@ -551,30 +602,43 @@ namespace Beam::Details {
     auto& bucket = get_bucket(runtime.m_conditions, condition);
     auto waiter = Waiter(condition, routine);
     waiter.m_clock = clock;
+    waiter.m_mutex = mutex;
     if(deadline) {
       waiter.m_deadline = *deadline;
-      waiter.m_is_timed = true;
     }
     auto bucket_lock = std::unique_lock(bucket.m_mutex);
-    waiter.m_next = bucket.m_waiters;
-    bucket.m_waiters = &waiter;
+    link(bucket, waiter);
     if(routine) {
       routine->pending_suspend();
     }
     bucket_lock.unlock();
     unlock(mutex);
     if(routine) {
+      auto index = std::size_t(0);
+      if(clock == CLOCK_MONOTONIC) {
+        index = 1;
+      }
+      auto& deadlines = runtime.m_deadlines[index];
       if(deadline) {
-        auto value = std::uint64_t(1);
-        if(::write(runtime.m_event, &value, sizeof(value)) == -1 &&
-            errno != EAGAIN) {
-          std::terminate();
+        auto timer_lock = std::lock_guard(runtime.m_timer_mutex);
+        auto position = deadlines.insert(waiter);
+        if(position == deadlines.begin()) {
+          arm(index);
         }
       }
       is_entered() = false;
       routine->suspend();
+      if(deadline && waiter.m_result != ETIMEDOUT) {
+        auto timer_lock = std::lock_guard(runtime.m_timer_mutex);
+        if(waiter.m_hook.is_linked()) {
+          deadlines.erase(deadlines.iterator_to(waiter));
+        }
+      }
       lock(mutex);
       is_entered() = true;
+      if(waiter.m_result == ETIMEDOUT) {
+        release(waiter);
+      }
       return waiter.m_result;
     }
     bucket_lock.lock();
@@ -605,11 +669,7 @@ namespace Beam::Details {
       }
       if(result != 0 &&
           !waiter.m_is_notified.load(std::memory_order_relaxed)) {
-        auto entry = &bucket.m_waiters;
-        while(*entry != &waiter) {
-          entry = &(*entry)->m_next;
-        }
-        *entry = waiter.m_next;
+        unlink(waiter);
         waiter.m_result = result;
         break;
       }
@@ -632,7 +692,7 @@ namespace Beam::Details {
         entry = &waiter->m_next;
         continue;
       }
-      *entry = waiter->m_next;
+      unlink(*waiter);
       waiter->m_is_notified.store(true, std::memory_order_relaxed);
       if(waiter->m_routine) {
         waiter->m_next = routines;
@@ -750,59 +810,68 @@ namespace Beam::Details {
       (left.tv_sec == right.tv_sec && left.tv_nsec < right.tv_nsec);
   }
 
+  inline void LinuxMutex::arm(std::size_t index) {
+    auto& runtime = get_state();
+    auto& deadlines = runtime.m_deadlines[index];
+    auto timer = itimerspec();
+    if(!deadlines.empty()) {
+      timer.it_value = deadlines.begin()->m_deadline;
+      if(!precedes(timespec(), timer.it_value)) {
+        timer.it_value = timespec(0, 1);
+      }
+    }
+    if(timerfd_settime(
+        runtime.m_timers[index], TFD_TIMER_ABSTIME, &timer, nullptr) != 0) {
+      std::terminate();
+    }
+  }
+
+  inline void LinuxMutex::expire(Waiter& waiter, Waiter*& routines) {
+    auto& runtime = get_state();
+    auto& bucket = get_bucket(runtime.m_conditions, waiter.m_key);
+    auto bucket_lock = std::unique_lock(bucket.m_mutex);
+    if(waiter.m_is_notified.load(std::memory_order_relaxed)) {
+      return;
+    }
+    unlink(waiter);
+    waiter.m_result = ETIMEDOUT;
+    bucket_lock.unlock();
+    auto [head, is_first] = runtime.m_expired.insert(waiter);
+    if(is_first) {
+      waiter.m_tail = &waiter;
+      waiter.m_next = routines;
+      routines = &waiter;
+    } else {
+      head->m_tail->m_successor = &waiter;
+      head->m_tail = &waiter;
+    }
+  }
+
+  inline void LinuxMutex::release(Waiter& waiter) {
+    auto& runtime = get_state();
+    auto timer_lock = std::unique_lock(runtime.m_timer_mutex);
+    auto successor = waiter.m_successor;
+    auto position = runtime.m_expired.iterator_to(waiter);
+    if(successor) {
+      successor->m_tail = waiter.m_tail;
+      runtime.m_expired.replace_node(position, *successor);
+    } else {
+      runtime.m_expired.erase(position);
+    }
+    timer_lock.unlock();
+    if(successor) {
+      successor->m_routine->resume();
+    }
+  }
+
   inline void* LinuxMutex::run_timers(void*) {
     auto guard = Guard();
     auto& runtime = get_state();
-    auto descriptors = std::array<pollfd, 3>();
-    descriptors[0] = pollfd(runtime.m_event, POLLIN, 0);
-    descriptors[1] = pollfd(runtime.m_timers[0], POLLIN, 0);
-    descriptors[2] = pollfd(runtime.m_timers[1], POLLIN, 0);
+    auto clocks = std::array{CLOCK_REALTIME, CLOCK_MONOTONIC};
+    auto descriptors = std::array<pollfd, 2>();
+    descriptors[0] = pollfd(runtime.m_timers[0], POLLIN, 0);
+    descriptors[1] = pollfd(runtime.m_timers[1], POLLIN, 0);
     while(true) {
-      auto deadlines = std::array<itimerspec, 2>();
-      auto pending = std::array<bool, 2>();
-      for(auto& bucket : runtime.m_conditions) {
-        auto routines = static_cast<Waiter*>(nullptr);
-        auto bucket_lock = std::unique_lock(bucket.m_mutex);
-        auto entry = &bucket.m_waiters;
-        while(*entry) {
-          auto waiter = *entry;
-          if(!waiter->m_routine || !waiter->m_is_timed) {
-            entry = &waiter->m_next;
-            continue;
-          }
-          auto now = timespec();
-          clock_gettime(waiter->m_clock, &now);
-          if(!precedes(now, waiter->m_deadline)) {
-            *entry = waiter->m_next;
-            waiter->m_result = ETIMEDOUT;
-            waiter->m_next = routines;
-            routines = waiter;
-            continue;
-          }
-          auto index = std::size_t(0);
-          if(waiter->m_clock == CLOCK_MONOTONIC) {
-            index = 1;
-          }
-          if(!pending[index] ||
-              precedes(waiter->m_deadline, deadlines[index].it_value)) {
-            deadlines[index].it_value = waiter->m_deadline;
-            pending[index] = true;
-          }
-          entry = &waiter->m_next;
-        }
-        bucket_lock.unlock();
-        while(routines) {
-          auto routine = routines->m_routine;
-          routines = routines->m_next;
-          routine->resume();
-        }
-      }
-      for(auto i = std::size_t(0); i != deadlines.size(); ++i) {
-        if(timerfd_settime(runtime.m_timers[i], TFD_TIMER_ABSTIME,
-            &deadlines[i], nullptr) != 0) {
-          std::terminate();
-        }
-      }
       auto result = poll(descriptors.data(), descriptors.size(), -1);
       if(result < 0 && errno != EINTR) {
         std::terminate();
@@ -815,6 +884,26 @@ namespace Beam::Details {
             std::terminate();
           }
         }
+      }
+      auto routines = static_cast<Waiter*>(nullptr);
+      auto timer_lock = std::unique_lock(runtime.m_timer_mutex);
+      for(auto i = std::size_t(0); i != clocks.size(); ++i) {
+        auto& deadlines = runtime.m_deadlines[i];
+        auto now = timespec();
+        clock_gettime(clocks[i], &now);
+        while(!deadlines.empty() &&
+            !precedes(now, deadlines.begin()->m_deadline)) {
+          auto& waiter = *deadlines.begin();
+          deadlines.erase(deadlines.begin());
+          expire(waiter, routines);
+        }
+        arm(i);
+      }
+      timer_lock.unlock();
+      while(routines) {
+        auto routine = routines->m_routine;
+        routines = routines->m_next;
+        routine->resume();
       }
     }
   }

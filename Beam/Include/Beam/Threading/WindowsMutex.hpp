@@ -84,10 +84,11 @@ namespace Beam::Details {
         boost::intrusive::member_hook<ConditionWaiter,
           boost::intrusive::list_member_hook<>,
           &ConditionWaiter::m_resume_hook>>;
-      struct ConditionBucket {
+      struct alignas(64) ConditionBucket {
         NativeMutex m_mutex = NativeMutex();
         ConditionWaiter* m_waiters = nullptr;
         ConditionWaiter* m_last = nullptr;
+        std::atomic_size_t m_count = 0;
       };
       struct OnceWaiter {
         PINIT_ONCE m_once;
@@ -172,7 +173,10 @@ namespace Beam::Details {
       static _Thrd_result acquire(_Mtx_t mutex, Routine& routine);
       static _Thrd_result acquire(
         _Mtx_t mutex, Routine* routine, std::uintptr_t& state, bool selected);
-      static _Thrd_result lock(_Mtx_t mutex, Routine* routine);
+      __declspec(noinline) static _Thrd_result lock(
+        _Mtx_t mutex, Routine* routine);
+      __declspec(noinline) static void handoff(
+        _Mtx_t mutex, std::uintptr_t state);
       static _Thrd_result __cdecl lock(_Mtx_t mutex) noexcept;
       static _Thrd_result __cdecl try_lock(_Mtx_t mutex) noexcept;
       static _Thrd_result __cdecl unlock(_Mtx_t mutex) noexcept;
@@ -181,7 +185,8 @@ namespace Beam::Details {
         DWORD timeout, ULONG flags) noexcept;
       static BOOL wait(PCONDITION_VARIABLE condition, PSRWLOCK mutex,
         DWORD timeout, ULONG flags, Routine* routine, _Mtx_t owner) noexcept;
-      static void notify(PCONDITION_VARIABLE condition, bool all) noexcept;
+      __declspec(noinline) static void notify(
+        PCONDITION_VARIABLE condition, bool all) noexcept;
       static void WINAPI notify_one(PCONDITION_VARIABLE condition) noexcept;
       static void WINAPI notify_all(PCONDITION_VARIABLE condition) noexcept;
       static BOOL WINAPI begin(PINIT_ONCE once, DWORD flags, PBOOL pending,
@@ -426,6 +431,7 @@ namespace Beam::Details {
       bucket.m_last = &waiter;
     }
     bucket.m_waiters = &waiter;
+    ++bucket.m_count;
   }
 
   inline void WindowsMutex::append(
@@ -438,6 +444,7 @@ namespace Beam::Details {
       bucket.m_waiters = &waiter;
     }
     bucket.m_last = &waiter;
+    ++bucket.m_count;
   }
 
   inline void WindowsMutex::unlink(
@@ -452,6 +459,7 @@ namespace Beam::Details {
     } else {
       bucket.m_last = waiter.m_previous;
     }
+    --bucket.m_count;
   }
 
   inline Routine* WindowsMutex::notify(Bucket& bucket, PSRWLOCK mutex) {
@@ -652,6 +660,11 @@ namespace Beam::Details {
       leave(mutex, state);
       return _Thrd_result::_Success;
     }
+    handoff(mutex, state);
+    return _Thrd_result::_Success;
+  }
+
+  inline void WindowsMutex::handoff(_Mtx_t mutex, std::uintptr_t state) {
     auto guard = Guard();
     auto& bucket = get_bucket(get_lock(mutex));
     auto bucket_lock = std::unique_lock(bucket.m_mutex);
@@ -661,7 +674,6 @@ namespace Beam::Details {
     if(routine) {
       routine->resume();
     }
-    return _Thrd_result::_Success;
   }
 
   inline _Thrd_result __cdecl WindowsMutex::wait(
@@ -848,11 +860,19 @@ namespace Beam::Details {
 
   inline void WINAPI WindowsMutex::notify_one(
       PCONDITION_VARIABLE condition) noexcept {
+    if(get_bucket(condition).m_count.load() == 0) {
+      get_state().m_notify_one(condition);
+      return;
+    }
     notify(condition, false);
   }
 
   inline void WINAPI WindowsMutex::notify_all(
       PCONDITION_VARIABLE condition) noexcept {
+    if(get_bucket(condition).m_count.load() == 0) {
+      get_state().m_notify_all(condition);
+      return;
+    }
     notify(condition, true);
   }
 

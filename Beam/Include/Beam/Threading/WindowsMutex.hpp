@@ -3,10 +3,15 @@
 #if defined(_MSC_VER) && defined(_DLL)
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <system_error>
 #include <Windows.h>
 #include <TlHelp32.h>
+#include <boost/intrusive/list.hpp>
+#include <boost/intrusive/set.hpp>
 #include "Beam/Threading/NativeConditionVariable.hpp"
 #include "Beam/Utilities/DllExport.hpp"
 
@@ -19,8 +24,8 @@ namespace Beam::Details {
     public:
 
       /**
-       * Enables routine-aware mutexes, untimed condition variable waits, and
-       * one-time initialization in loaded modules using this MSVC CRT.
+       * Enables routine-aware mutexes, condition variable waits, and one-time
+       * initialization in loaded modules using this MSVC CRT.
        * Must be called before dispatching routines.
        */
       static void initialize();
@@ -28,6 +33,7 @@ namespace Beam::Details {
     private:
       static constexpr auto LOCKED = std::uintptr_t(1);
       static constexpr auto HAS_WAITERS = std::uintptr_t(2);
+      static constexpr auto RESUME_TIMEOUT = std::chrono::milliseconds(1);
       struct Waiter {
         PSRWLOCK m_mutex;
         Routine* m_routine;
@@ -43,14 +49,45 @@ namespace Beam::Details {
       };
       struct ConditionWaiter {
         PCONDITION_VARIABLE m_condition;
+        PSRWLOCK m_mutex;
         Routine* m_routine;
         ConditionWaiter* m_next;
+        ConditionWaiter* m_previous;
         NativeConditionVariable m_notification;
         bool m_is_notified;
+        bool m_is_expired;
+        bool m_is_detached;
+        std::chrono::steady_clock::time_point m_deadline;
+        ConditionWaiter* m_successor;
+        ConditionWaiter* m_tail;
+        boost::intrusive::set_member_hook<> m_hook;
+        boost::intrusive::list_member_hook<> m_resume_hook;
+
+        ConditionWaiter(
+          PCONDITION_VARIABLE condition, PSRWLOCK mutex, Routine* routine);
       };
+      struct DeadlineOrder {
+        bool operator ()(
+          const ConditionWaiter& left, const ConditionWaiter& right) const;
+      };
+      struct MutexOrder {
+        bool operator ()(
+          const ConditionWaiter& left, const ConditionWaiter& right) const;
+      };
+      using Hook = boost::intrusive::member_hook<ConditionWaiter,
+        boost::intrusive::set_member_hook<>, &ConditionWaiter::m_hook>;
+      using DeadlineSet = boost::intrusive::multiset<
+        ConditionWaiter, Hook, boost::intrusive::compare<DeadlineOrder>>;
+      using ExpiredSet = boost::intrusive::set<
+        ConditionWaiter, Hook, boost::intrusive::compare<MutexOrder>>;
+      using ResumeList = boost::intrusive::list<ConditionWaiter,
+        boost::intrusive::member_hook<ConditionWaiter,
+          boost::intrusive::list_member_hook<>,
+          &ConditionWaiter::m_resume_hook>>;
       struct ConditionBucket {
         NativeMutex m_mutex = NativeMutex();
         ConditionWaiter* m_waiters = nullptr;
+        ConditionWaiter* m_last = nullptr;
       };
       struct OnceWaiter {
         PINIT_ONCE m_once;
@@ -98,6 +135,15 @@ namespace Beam::Details {
         std::array<ConditionBucket, 64> m_conditions;
         std::array<OnceBucket, 64> m_initializers;
       };
+      struct Timer {
+        NativeMutex m_mutex;
+        DeadlineSet m_deadlines;
+        ExpiredSet m_expired;
+        ResumeList m_resumed;
+        HANDLE m_handle = nullptr;
+        std::chrono::steady_clock::time_point m_expiry =
+          std::chrono::steady_clock::time_point::max();
+      };
       class Guard {
         public:
           Guard() noexcept;
@@ -108,14 +154,19 @@ namespace Beam::Details {
       };
       static HMODULE get_runtime();
       static State& get_state();
+      static Timer& get_timer();
       static bool& is_entered();
       static Routine* get_routine();
       static PSRWLOCK get_lock(_Mtx_t mutex);
+      static _Mtx_t get_owner(PSRWLOCK mutex, Routine& routine);
       static Bucket& get_bucket(PSRWLOCK mutex);
       static ConditionBucket& get_bucket(PCONDITION_VARIABLE condition);
       static OnceBucket& get_bucket(PINIT_ONCE once);
       static std::uintptr_t enter(_Mtx_t mutex);
       static void leave(_Mtx_t mutex, std::uintptr_t state);
+      static void link(ConditionBucket& bucket, ConditionWaiter& waiter);
+      static void append(ConditionBucket& bucket, ConditionWaiter& waiter);
+      static void unlink(ConditionBucket& bucket, ConditionWaiter& waiter);
       static Routine* notify(Bucket& bucket, PSRWLOCK mutex);
       static bool is_recursive_owner(_Mtx_t mutex, Routine& routine);
       static _Thrd_result acquire(_Mtx_t mutex, Routine& routine);
@@ -129,7 +180,7 @@ namespace Beam::Details {
       static BOOL WINAPI sleep(PCONDITION_VARIABLE condition, PSRWLOCK mutex,
         DWORD timeout, ULONG flags) noexcept;
       static BOOL wait(PCONDITION_VARIABLE condition, PSRWLOCK mutex,
-        DWORD timeout, ULONG flags, _Mtx_t owner) noexcept;
+        DWORD timeout, ULONG flags, Routine* routine, _Mtx_t owner) noexcept;
       static void notify(PCONDITION_VARIABLE condition, bool all) noexcept;
       static void WINAPI notify_one(PCONDITION_VARIABLE condition) noexcept;
       static void WINAPI notify_all(PCONDITION_VARIABLE condition) noexcept;
@@ -137,6 +188,13 @@ namespace Beam::Details {
         PVOID* context) noexcept;
       static BOOL WINAPI complete(
         PINIT_ONCE once, DWORD flags, PVOID context) noexcept;
+      static void arm(Timer& timer);
+      static void expire(
+        Timer& timer, ConditionWaiter& waiter, ConditionWaiter*& routines);
+      static void watch(Timer& timer, ConditionWaiter& waiter);
+      static ConditionWaiter* advance(Timer& timer, ConditionWaiter& waiter);
+      static void release(Timer& timer, ConditionWaiter& waiter);
+      static DWORD WINAPI run_timer(LPVOID parameter);
       static void patch(HMODULE module);
   };
 }
@@ -163,6 +221,11 @@ namespace Beam::Details {
       }
       auto snapshot = CreateToolhelp32Snapshot(
         TH32CS_SNAPMODULE, GetCurrentProcessId());
+      while(snapshot == INVALID_HANDLE_VALUE &&
+          GetLastError() == ERROR_BAD_LENGTH) {
+        snapshot = CreateToolhelp32Snapshot(
+          TH32CS_SNAPMODULE, GetCurrentProcessId());
+      }
       if(snapshot == INVALID_HANDLE_VALUE) {
         throw std::system_error(GetLastError(), std::system_category());
       }
@@ -198,6 +261,31 @@ namespace Beam::Details {
     static_cast<void>(initialized);
   }
 
+  inline WindowsMutex::ConditionWaiter::ConditionWaiter(
+      PCONDITION_VARIABLE condition, PSRWLOCK mutex, Routine* routine)
+    : m_condition(condition),
+      m_mutex(mutex),
+      m_routine(routine),
+      m_next(nullptr),
+      m_previous(nullptr),
+      m_notification(),
+      m_is_notified(false),
+      m_is_expired(false),
+      m_is_detached(false),
+      m_deadline(),
+      m_successor(nullptr),
+      m_tail(nullptr) {}
+
+  inline bool WindowsMutex::DeadlineOrder::operator ()(
+      const ConditionWaiter& left, const ConditionWaiter& right) const {
+    return left.m_deadline < right.m_deadline;
+  }
+
+  inline bool WindowsMutex::MutexOrder::operator ()(
+      const ConditionWaiter& left, const ConditionWaiter& right) const {
+    return std::less()(left.m_mutex, right.m_mutex);
+  }
+
   inline WindowsMutex::Guard::Guard() noexcept
       : m_previous(is_entered()) {
     is_entered() = true;
@@ -225,6 +313,24 @@ namespace Beam::Details {
     return state;
   }
 
+  inline WindowsMutex::Timer& WindowsMutex::get_timer() {
+    static auto& timer = [] () -> Timer& {
+      auto timer = new Timer();
+      timer->m_handle =
+        CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+      if(!timer->m_handle) {
+        std::terminate();
+      }
+      auto thread = CreateThread(nullptr, 0, &run_timer, timer, 0, nullptr);
+      if(!thread) {
+        std::terminate();
+      }
+      CloseHandle(thread);
+      return *timer;
+    }();
+    return timer;
+  }
+
   inline bool& WindowsMutex::is_entered() {
     static thread_local auto entered = false;
     return entered;
@@ -244,6 +350,29 @@ namespace Beam::Details {
   inline PSRWLOCK WindowsMutex::get_lock(_Mtx_t mutex) {
     return reinterpret_cast<PSRWLOCK>(
       &mutex->_Critical_section._M_srw_lock);
+  }
+
+  inline _Mtx_t WindowsMutex::get_owner(PSRWLOCK mutex, Routine& routine) {
+    auto offset = offsetof(_Mtx_internal_imp_t, _Critical_section) +
+      offsetof(_Stl_critical_section, _M_srw_lock);
+    auto address = reinterpret_cast<std::uintptr_t>(mutex);
+    if((address & 4095) < offset) {
+      auto information = MEMORY_BASIC_INFORMATION();
+      if(VirtualQuery(reinterpret_cast<void*>(address - offset), &information,
+          sizeof(information)) == 0 || information.State != MEM_COMMIT ||
+          (information.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) {
+        return nullptr;
+      }
+    }
+    auto owner = reinterpret_cast<_Mtx_t>(address - offset);
+    auto state = reinterpret_cast<std::uintptr_t>(
+      std::atomic_ref(owner->_Critical_section._Unused).load(
+        std::memory_order_relaxed));
+    if((state & ~(LOCKED | HAS_WAITERS)) !=
+        reinterpret_cast<std::uintptr_t>(&routine)) {
+      return nullptr;
+    }
+    return owner;
   }
 
   inline WindowsMutex::Bucket& WindowsMutex::get_bucket(PSRWLOCK mutex) {
@@ -285,6 +414,44 @@ namespace Beam::Details {
   inline void WindowsMutex::leave(_Mtx_t mutex, std::uintptr_t state) {
     std::atomic_ref(mutex->_Critical_section._Unused).store(
       reinterpret_cast<void*>(state), std::memory_order_release);
+  }
+
+  inline void WindowsMutex::link(
+      ConditionBucket& bucket, ConditionWaiter& waiter) {
+    waiter.m_next = bucket.m_waiters;
+    waiter.m_previous = nullptr;
+    if(waiter.m_next) {
+      waiter.m_next->m_previous = &waiter;
+    } else {
+      bucket.m_last = &waiter;
+    }
+    bucket.m_waiters = &waiter;
+  }
+
+  inline void WindowsMutex::append(
+      ConditionBucket& bucket, ConditionWaiter& waiter) {
+    waiter.m_next = nullptr;
+    waiter.m_previous = bucket.m_last;
+    if(waiter.m_previous) {
+      waiter.m_previous->m_next = &waiter;
+    } else {
+      bucket.m_waiters = &waiter;
+    }
+    bucket.m_last = &waiter;
+  }
+
+  inline void WindowsMutex::unlink(
+      ConditionBucket& bucket, ConditionWaiter& waiter) {
+    if(waiter.m_previous) {
+      waiter.m_previous->m_next = waiter.m_next;
+    } else {
+      bucket.m_waiters = waiter.m_next;
+    }
+    if(waiter.m_next) {
+      waiter.m_next->m_previous = waiter.m_previous;
+    } else {
+      bucket.m_last = waiter.m_previous;
+    }
   }
 
   inline Routine* WindowsMutex::notify(Bucket& bucket, PSRWLOCK mutex) {
@@ -499,35 +666,56 @@ namespace Beam::Details {
 
   inline _Thrd_result __cdecl WindowsMutex::wait(
       _Cnd_t condition, _Mtx_t mutex) noexcept {
-    if(is_entered() || !get_routine()) {
+    auto routine = static_cast<Routine*>(nullptr);
+    if(!is_entered()) {
+      routine = get_routine();
+    }
+    if(!routine) {
       return get_state().m_wait(condition, mutex);
     }
     wait(reinterpret_cast<PCONDITION_VARIABLE>(&condition->_Stl_cv._Win_cv),
-      get_lock(mutex), INFINITE, 0, mutex);
+      get_lock(mutex), INFINITE, 0, routine, mutex);
     return _Thrd_result::_Success;
   }
 
   inline BOOL WINAPI WindowsMutex::sleep(PCONDITION_VARIABLE condition,
       PSRWLOCK mutex, DWORD timeout, ULONG flags) noexcept {
-    return wait(condition, mutex, timeout, flags, nullptr);
+    auto routine = static_cast<Routine*>(nullptr);
+    if(!is_entered()) {
+      routine = get_routine();
+    }
+    auto owner = static_cast<_Mtx_t>(nullptr);
+    if(routine && (flags & CONDITION_VARIABLE_LOCKMODE_SHARED) == 0) {
+      owner = get_owner(mutex, *routine);
+    }
+    if(!owner) {
+      return wait(condition, mutex, timeout, flags, routine, nullptr);
+    }
+    ++owner->_Count;
+    auto result = wait(condition, mutex, timeout, flags, routine, owner);
+    --owner->_Count;
+    return result;
   }
 
   inline BOOL WindowsMutex::wait(PCONDITION_VARIABLE condition,
-      PSRWLOCK mutex, DWORD timeout, ULONG flags, _Mtx_t owner) noexcept {
-    auto routine = static_cast<Routine*>(nullptr);
-    if(owner) {
-      routine = get_routine();
-    }
+      PSRWLOCK mutex, DWORD timeout, ULONG flags, Routine* routine,
+      _Mtx_t owner) noexcept {
     auto guard = Guard();
+    auto timer = static_cast<Timer*>(nullptr);
+    if(routine && timeout != INFINITE) {
+      timer = &get_timer();
+    }
     auto& bucket = get_bucket(condition);
-    auto waiter = ConditionWaiter(
-      condition, routine, nullptr, NativeConditionVariable(), false);
+    auto waiter = ConditionWaiter(condition, mutex, routine);
     auto bucket_lock = std::unique_lock(bucket.m_mutex);
     if(routine) {
       routine->pending_suspend();
     }
-    waiter.m_next = bucket.m_waiters;
-    bucket.m_waiters = &waiter;
+    if(routine && !owner) {
+      append(bucket, waiter);
+    } else {
+      link(bucket, waiter);
+    }
     bucket_lock.unlock();
     if(owner) {
       unlock(owner);
@@ -546,13 +734,42 @@ namespace Beam::Details {
       }
     }
     if(routine) {
+      if(timer) {
+        waiter.m_deadline = std::chrono::steady_clock::now() +
+          std::chrono::milliseconds(timeout);
+        auto timer_lock = std::lock_guard(timer->m_mutex);
+        auto position = timer->m_deadlines.insert(waiter);
+        if(position == timer->m_deadlines.begin()) {
+          arm(*timer);
+        }
+      }
       is_entered() = false;
       routine->suspend();
-      auto result = lock(owner);
-      if(result != _Thrd_result::_Success) {
-        std::terminate();
+      if(timer) {
+        auto timer_lock = std::lock_guard(timer->m_mutex);
+        if(waiter.m_is_expired) {
+          if(waiter.m_resume_hook.is_linked()) {
+            timer->m_resumed.erase(timer->m_resumed.iterator_to(waiter));
+          }
+        } else if(waiter.m_hook.is_linked()) {
+          timer->m_deadlines.erase(timer->m_deadlines.iterator_to(waiter));
+        }
+      }
+      if(owner) {
+        if(lock(owner) != _Thrd_result::_Success) {
+          std::terminate();
+        }
+      } else if((flags & CONDITION_VARIABLE_LOCKMODE_SHARED) != 0) {
+        AcquireSRWLockShared(mutex);
+      } else {
+        AcquireSRWLockExclusive(mutex);
       }
       is_entered() = true;
+      if(waiter.m_is_expired) {
+        release(*timer, waiter);
+        SetLastError(ERROR_TIMEOUT);
+        return FALSE;
+      }
       return TRUE;
     }
     auto deadline = std::chrono::steady_clock::now() +
@@ -573,11 +790,7 @@ namespace Beam::Details {
       error = exception.code().value();
     }
     if(!waiter.m_is_notified) {
-      auto entry = &bucket.m_waiters;
-      while(*entry != &waiter) {
-        entry = &(*entry)->m_next;
-      }
-      *entry = waiter.m_next;
+      unlink(bucket, waiter);
     } else {
       error = ERROR_SUCCESS;
     }
@@ -608,7 +821,7 @@ namespace Beam::Details {
         entry = &waiter->m_next;
         continue;
       }
-      *entry = waiter->m_next;
+      unlink(bucket, *waiter);
       waiter->m_is_notified = true;
       if(waiter->m_routine) {
         waiter->m_next = routines;
@@ -717,6 +930,126 @@ namespace Beam::Details {
       SetLastError(error);
     }
     return result;
+  }
+
+  inline void WindowsMutex::arm(Timer& timer) {
+    auto deadline = std::chrono::steady_clock::time_point::max();
+    if(!timer.m_deadlines.empty()) {
+      deadline = timer.m_deadlines.begin()->m_deadline;
+    }
+    if(!timer.m_resumed.empty() &&
+        timer.m_resumed.front().m_deadline < deadline) {
+      deadline = timer.m_resumed.front().m_deadline;
+    }
+    if(deadline >= timer.m_expiry) {
+      return;
+    }
+    auto delay = std::chrono::ceil<
+      std::chrono::duration<LONGLONG, std::ratio<1, 10000000>>>(
+        deadline - std::chrono::steady_clock::now()).count();
+    if(delay < 1) {
+      delay = 1;
+    }
+    auto expiry = LARGE_INTEGER();
+    expiry.QuadPart = -delay;
+    if(!SetWaitableTimer(
+        timer.m_handle, &expiry, 0, nullptr, nullptr, FALSE)) {
+      std::terminate();
+    }
+    timer.m_expiry = deadline;
+  }
+
+  inline void WindowsMutex::expire(
+      Timer& timer, ConditionWaiter& waiter, ConditionWaiter*& routines) {
+    auto& bucket = get_bucket(waiter.m_condition);
+    auto bucket_lock = std::unique_lock(bucket.m_mutex);
+    if(waiter.m_is_notified) {
+      return;
+    }
+    unlink(bucket, waiter);
+    waiter.m_is_expired = true;
+    bucket_lock.unlock();
+    auto [head, is_first] = timer.m_expired.insert(waiter);
+    if(is_first) {
+      waiter.m_tail = &waiter;
+      waiter.m_next = routines;
+      routines = &waiter;
+      watch(timer, waiter);
+    } else {
+      head->m_tail->m_successor = &waiter;
+      head->m_tail = &waiter;
+    }
+  }
+
+  inline void WindowsMutex::watch(Timer& timer, ConditionWaiter& waiter) {
+    waiter.m_deadline = std::chrono::steady_clock::now() + RESUME_TIMEOUT;
+    timer.m_resumed.push_back(waiter);
+  }
+
+  inline WindowsMutex::ConditionWaiter* WindowsMutex::advance(
+      Timer& timer, ConditionWaiter& waiter) {
+    auto successor = waiter.m_successor;
+    auto position = timer.m_expired.iterator_to(waiter);
+    if(successor) {
+      successor->m_tail = waiter.m_tail;
+      timer.m_expired.replace_node(position, *successor);
+      watch(timer, *successor);
+    } else {
+      timer.m_expired.erase(position);
+    }
+    return successor;
+  }
+
+  inline void WindowsMutex::release(Timer& timer, ConditionWaiter& waiter) {
+    auto timer_lock = std::unique_lock(timer.m_mutex);
+    if(waiter.m_is_detached) {
+      return;
+    }
+    auto successor = advance(timer, waiter);
+    if(successor && &timer.m_resumed.front() == successor) {
+      arm(timer);
+    }
+    timer_lock.unlock();
+    if(successor) {
+      successor->m_routine->resume();
+    }
+  }
+
+  inline DWORD WINAPI WindowsMutex::run_timer(LPVOID parameter) {
+    auto guard = Guard();
+    auto& timer = *static_cast<Timer*>(parameter);
+    while(true) {
+      if(WaitForSingleObject(timer.m_handle, INFINITE) != WAIT_OBJECT_0) {
+        std::terminate();
+      }
+      auto routines = static_cast<ConditionWaiter*>(nullptr);
+      auto timer_lock = std::unique_lock(timer.m_mutex);
+      timer.m_expiry = std::chrono::steady_clock::time_point::max();
+      auto now = std::chrono::steady_clock::now();
+      while(!timer.m_deadlines.empty() &&
+          timer.m_deadlines.begin()->m_deadline <= now) {
+        auto& waiter = *timer.m_deadlines.begin();
+        timer.m_deadlines.erase(timer.m_deadlines.begin());
+        expire(timer, waiter, routines);
+      }
+      while(!timer.m_resumed.empty() &&
+          timer.m_resumed.front().m_deadline <= now) {
+        auto& waiter = timer.m_resumed.front();
+        timer.m_resumed.pop_front();
+        waiter.m_is_detached = true;
+        if(auto successor = advance(timer, waiter)) {
+          successor->m_next = routines;
+          routines = successor;
+        }
+      }
+      arm(timer);
+      timer_lock.unlock();
+      while(routines) {
+        auto routine = routines->m_routine;
+        routines = routines->m_next;
+        routine->resume();
+      }
+    }
   }
 
   inline void WindowsMutex::patch(HMODULE module) {

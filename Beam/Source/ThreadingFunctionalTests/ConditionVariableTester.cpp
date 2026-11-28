@@ -125,7 +125,8 @@ TEST_SUITE("ConditionVariable") {
     REQUIRE(received);
   }
 
-#if defined(__linux__) && defined(__GLIBC__) && defined(__x86_64__)
+#if (defined(__linux__) && defined(__GLIBC__) && defined(__x86_64__)) || \
+    (defined(_MSC_VER) && defined(_DLL))
   TEST_CASE_TEMPLATE("same_context_timed_wait", T, std::condition_variable,
       std::condition_variable_any) {
     auto use_system_clock = false;

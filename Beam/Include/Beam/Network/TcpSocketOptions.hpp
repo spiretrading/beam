@@ -17,7 +17,7 @@ namespace Beam {
   };
 
   inline TcpSocketOptions::TcpSocketOptions() noexcept
-    : m_no_delay_enabled(false),
+    : m_no_delay_enabled(true),
       m_write_buffer_size(8 * 1024) {}
 }
 

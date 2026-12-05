@@ -314,6 +314,58 @@ TEST_SUITE("ConditionVariable") {
     REQUIRE(count == 400);
   }
 
+  TEST_CASE_TEMPLATE("oversubscribed_handoff", T, std::condition_variable,
+      std::condition_variable_any) {
+    auto condition = T();
+    auto mutex = std::mutex();
+    auto is_full = false;
+    auto produced = 0;
+    auto consumed = 0;
+    auto producer = [&] {
+      for(auto i = 0; i != 100; ++i) {
+        auto lock = std::unique_lock(mutex);
+        while(is_full) {
+          condition.wait(lock);
+        }
+        is_full = true;
+        ++produced;
+        condition.notify_all();
+      }
+    };
+    auto consumer = [&] {
+      for(auto i = 0; i != 100; ++i) {
+        auto lock = std::unique_lock(mutex);
+        while(!is_full) {
+          condition.wait(lock);
+        }
+        is_full = false;
+        ++consumed;
+        condition.notify_all();
+      }
+    };
+    auto contexts = Details::Scheduler::get().get_thread_count();
+    auto routines = std::vector<Routine::Id>();
+    auto threads = std::vector<std::thread>();
+    for(auto i = std::size_t(0); i != contexts; ++i) {
+      routines.push_back(
+        spawn(producer, Details::Scheduler::DEFAULT_STACK_SIZE, i));
+      routines.push_back(
+        spawn(consumer, Details::Scheduler::DEFAULT_STACK_SIZE, i));
+      threads.emplace_back(producer);
+      threads.emplace_back(consumer);
+    }
+    for(auto& thread : threads) {
+      thread.join();
+    }
+    for(auto routine : routines) {
+      wait(routine);
+    }
+    auto expected = static_cast<int>(200 * contexts);
+    REQUIRE(produced == expected);
+    REQUIRE(consumed == expected);
+    REQUIRE(!is_full);
+  }
+
   TEST_CASE("stop_token_wait") {
     auto condition = std::condition_variable_any();
     auto mutex = std::mutex();

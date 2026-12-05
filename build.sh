@@ -17,6 +17,7 @@ main() {
     "Applications/ClientTemplate"
     "Applications/DataStoreProfiler"
     "Applications/HttpFileServer"
+    "Applications/MutexProfiler"
     "Applications/QueryStressTest"
     "Applications/QueueStressTest"
     "Applications/Scratch"

@@ -1,7 +1,9 @@
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <vector>
 #include <doctest/doctest.h>
 #include "Beam/Routines/Scheduler.hpp"
 
@@ -252,6 +254,57 @@ TEST_SUITE("Mutex") {
       wait(routine);
     }
     REQUIRE(count == 900);
+  }
+
+  TEST_CASE_TEMPLATE(
+      "oversubscribed_contention", T, std::mutex, std::recursive_mutex) {
+    auto mutex = T();
+    auto count = 0;
+    auto acquisitions = std::atomic_int(0);
+    auto is_held = std::atomic_bool(false);
+    auto is_exclusive = std::atomic_bool(true);
+    auto update = [&] {
+      if(is_held.exchange(true)) {
+        is_exclusive = false;
+      }
+      if constexpr(std::is_same_v<T, std::recursive_mutex>) {
+        mutex.lock();
+        mutex.unlock();
+      }
+      ++count;
+      ++acquisitions;
+      is_held = false;
+    };
+    auto worker = [&] {
+      for(auto i = 0; i != 1000; ++i) {
+        {
+          auto lock = std::lock_guard(mutex);
+          update();
+        }
+        if(i % 8 == 0 && mutex.try_lock()) {
+          update();
+          mutex.unlock();
+        }
+      }
+    };
+    auto contexts = Details::Scheduler::get().get_thread_count();
+    auto routines = std::vector<Routine::Id>();
+    for(auto i = std::size_t(0); i != 2 * contexts; ++i) {
+      routines.push_back(
+        spawn(worker, Details::Scheduler::DEFAULT_STACK_SIZE, i % contexts));
+    }
+    auto threads = std::vector<std::thread>();
+    for(auto i = std::size_t(0); i != 2 * contexts; ++i) {
+      threads.emplace_back(worker);
+    }
+    for(auto& thread : threads) {
+      thread.join();
+    }
+    for(auto routine : routines) {
+      wait(routine);
+    }
+    REQUIRE(is_exclusive);
+    REQUIRE(count == acquisitions);
   }
 
   TEST_CASE_TEMPLATE("condition_variable_wait", T, std::mutex,

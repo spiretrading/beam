@@ -379,6 +379,7 @@ Applications/AdminClient/AdminClient
 Applications/ClientTemplate/ClientTemplate
 Applications/DataStoreProfiler/DataStoreProfiler
 Applications/HttpFileServer/HttpFileServer
+Applications/MutexProfiler/MutexProfiler
 Applications/QueryStressTest/QueryStressTest
 Applications/QueueStressTest/QueueStressTest
 Applications/Scratch/Scratch

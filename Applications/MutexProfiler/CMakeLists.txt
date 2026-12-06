@@ -16,5 +16,8 @@ beam_configure_target(MutexProfiler DEPENDENCIES
   BOOST CRYPTOPP OPEN_SSL OPEN_SSL_BASE TCLAP)
 set_source_files_properties(${header_files} PROPERTIES HEADER_FILE_ONLY TRUE)
 target_link_libraries(MutexProfiler PUBLIC BeamRoutines)
+if(WIN32)
+  target_link_libraries(MutexProfiler PUBLIC Crypt32.lib)
+endif()
 beam_install_target(MutexProfiler "${PROJECT_BINARY_DIR}/Application")
 beam_configure_clean()

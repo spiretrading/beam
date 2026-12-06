@@ -13,6 +13,7 @@ CALL :Configure Applications\AdminClient %*
 CALL :Configure Applications\ClientTemplate %*
 CALL :Configure Applications\DataStoreProfiler %*
 CALL :Configure Applications\HttpFileServer %*
+CALL :Configure Applications\MutexProfiler %*
 CALL :Configure Applications\QueryStressTest %*
 CALL :Configure Applications\QueueStressTest %*
 CALL :Configure Applications\Scratch %*

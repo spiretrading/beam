@@ -33,6 +33,8 @@ namespace Beam::Details {
     private:
       static constexpr auto LOCKED = std::uintptr_t(1);
       static constexpr auto HAS_WAITERS = std::uintptr_t(2);
+      static constexpr auto ENTER_SPIN_COUNT = 4096;
+      static constexpr auto LOCK_SPIN_COUNT = 512;
       static constexpr auto RESUME_TIMEOUT = std::chrono::milliseconds(1);
       struct Waiter {
         PSRWLOCK m_mutex;
@@ -404,6 +406,7 @@ namespace Beam::Details {
     static_assert(alignof(Routine) > (LOCKED | HAS_WAITERS));
     auto state = std::atomic_ref(mutex->_Critical_section._Unused);
     auto value = state.load(std::memory_order_relaxed);
+    auto count = 0;
     while(true) {
       auto bits = reinterpret_cast<std::uintptr_t>(value);
       if((bits & LOCKED) == 0 && state.compare_exchange_weak(value,
@@ -411,7 +414,12 @@ namespace Beam::Details {
           std::memory_order_relaxed)) {
         return bits;
       }
-      YieldProcessor();
+      if(count != ENTER_SPIN_COUNT) {
+        ++count;
+        YieldProcessor();
+      } else {
+        SwitchToThread();
+      }
       value = state.load(std::memory_order_relaxed);
     }
   }
@@ -565,7 +573,7 @@ namespace Beam::Details {
       auto should_suspend = true;
       if(should_spin) {
         bucket_lock.unlock();
-        for(auto i = 0; i != 4096; ++i) {
+        for(auto i = 0; i != LOCK_SPIN_COUNT; ++i) {
           if(waiter.m_is_notified.load(std::memory_order_acquire)) {
             break;
           }

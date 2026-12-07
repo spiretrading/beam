@@ -1,4 +1,5 @@
 #include <atomic>
+#include <string>
 #include <doctest/doctest.h>
 #include "Beam/IO/StaticBuffer.hpp"
 #include "Beam/Network/BufferedUdpSocketReceiver.hpp"
@@ -106,6 +107,33 @@ TEST_SUITE("BufferedUdpSocketReceiver") {
       REQUIRE(fixed.get_data() == "on");
       REQUIRE(fixture.m_receiver->receive(out(packet)) == 0);
     }
+  }
+
+  TEST_CASE("burst") {
+    auto options = UdpSocketOptions();
+    options.m_receive_buffer_size = 128 * 1024;
+    auto fixture = Fixture(options);
+    for(auto i = 0; i != 3; ++i) {
+      fixture.send(std::to_string(i));
+    }
+    fixture.m_receiver->poll();
+    REQUIRE(fixture.m_context.run_one() == 1);
+    REQUIRE(fixture.m_socket->m_socket.available() == 0);
+    for(auto i = 3; i != 103; ++i) {
+      fixture.send(std::to_string(i));
+    }
+    REQUIRE(fixture.m_context.run_one() == 1);
+    REQUIRE(fixture.m_socket->m_socket.available() != 0);
+    auto packet = DatagramPacket<SharedBuffer>();
+    for(auto i = 0; i != 103; ++i) {
+      fixture.m_receiver->poll();
+      fixture.m_context.restart();
+      fixture.m_context.poll();
+      reset(packet.get_data());
+      fixture.m_receiver->receive(out(packet));
+      REQUIRE(packet.get_data() == std::to_string(i));
+    }
+    REQUIRE_FALSE(fixture.m_receiver->poll());
   }
 
   TEST_CASE("close") {

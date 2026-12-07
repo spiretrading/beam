@@ -71,6 +71,7 @@ namespace Beam {
         SharedBuffer m_buffer;
         boost::asio::ip::udp::endpoint m_sender;
         std::deque<Packet> m_packets;
+        std::deque<Packet> m_batch;
         std::exception_ptr m_exception;
         std::condition_variable m_is_available;
         boost::asio::steady_timer m_deadline;
@@ -107,6 +108,11 @@ namespace Beam {
       boost::throw_with_location(
         SocketException(error_code.value(), error_code.message()));
     }
+    m_state->m_socket->m_socket.non_blocking(true, error_code);
+    if(error_code) {
+      boost::throw_with_location(
+        SocketException(error_code.value(), error_code.message()));
+    }
   }
 
   inline BufferedUdpSocketReceiver::~BufferedUdpSocketReceiver() {
@@ -122,7 +128,8 @@ namespace Beam {
         !m_state->m_socket->m_socket.is_open()) {
       return false;
     }
-    auto is_available = !m_state->m_packets.empty();
+    auto is_available =
+      !m_state->m_batch.empty() || !m_state->m_packets.empty();
     if(!is_available) {
       auto error = boost::system::error_code();
       is_available =
@@ -182,9 +189,11 @@ namespace Beam {
   inline void BufferedUdpSocketReceiver::on_read(
       const std::shared_ptr<State>& state,
       const boost::system::error_code& error, std::size_t size) {
+    static constexpr auto BATCH_SIZE = 64;
     auto lock = std::lock_guard(state->m_socket->m_mutex);
     state->m_socket->m_is_read_pending = false;
     ++state->m_deadline_id;
+    auto is_empty = state->m_packets.empty();
     try {
       if(error) {
         boost::throw_with_location(
@@ -193,13 +202,28 @@ namespace Beam {
       if(state->m_socket->m_is_open) {
         state->m_packets.emplace_back(
           SharedBuffer(state->m_buffer.get_data(), size), state->m_sender);
+        for(auto i = 1; i != BATCH_SIZE; ++i) {
+          auto error_code = boost::system::error_code();
+          auto count = state->m_socket->m_socket.receive_from(
+            boost::asio::buffer(
+              state->m_buffer.get_mutable_data(), state->m_buffer.get_size()),
+            state->m_sender, 0, error_code);
+          if(error_code == boost::asio::error::would_block) {
+            break;
+          }
+          if(error_code) {
+            boost::throw_with_location(
+              SocketException(error_code.value(), error_code.message()));
+          }
+          state->m_packets.emplace_back(
+            SharedBuffer(state->m_buffer.get_data(), count), state->m_sender);
+        }
         start(state);
       }
     } catch(const std::exception&) {
       state->m_exception = std::current_exception();
     }
-    if(state->m_packets.size() == 1 || state->m_exception ||
-        !state->m_socket->m_is_open) {
+    if(is_empty || state->m_exception || !state->m_socket->m_is_open) {
       state->m_is_available.notify_all();
     }
     if(!state->m_socket->m_is_open) {
@@ -225,45 +249,48 @@ namespace Beam {
     auto state = m_state;
     try {
       auto packet = [&] {
-        auto lock = std::unique_lock(state->m_socket->m_mutex);
-        if(!state->m_socket->m_is_open ||
-            !state->m_socket->m_socket.is_open()) {
-          boost::throw_with_location(EndOfFileException());
+        if(state->m_batch.empty()) {
+          auto lock = std::unique_lock(state->m_socket->m_mutex);
+          if(!state->m_socket->m_is_open ||
+              !state->m_socket->m_socket.is_open()) {
+            boost::throw_with_location(EndOfFileException());
+          }
+          if(!state->m_socket->m_is_read_pending && !state->m_exception) {
+            start(state);
+          }
+          auto is_deadline_started =
+            state->m_packets.empty() && !state->m_exception &&
+              state->m_options.m_timeout != boost::posix_time::pos_infin;
+          if(is_deadline_started) {
+            auto id = ++state->m_deadline_id;
+            state->m_deadline.expires_after(std::chrono::microseconds(
+              state->m_options.m_timeout.total_microseconds()));
+            state->m_deadline.async_wait([=] (const auto& error) {
+              on_deadline(state, id, error);
+            });
+          }
+          while(state->m_packets.empty() && !state->m_exception &&
+              !state->m_is_timed_out && state->m_socket->m_is_open) {
+            state->m_is_available.wait(lock);
+          }
+          if(is_deadline_started) {
+            ++state->m_deadline_id;
+            state->m_deadline.cancel();
+          }
+          if(!state->m_socket->m_is_open ||
+              !state->m_socket->m_socket.is_open()) {
+            boost::throw_with_location(EndOfFileException());
+          }
+          if(std::exchange(state->m_is_timed_out, false)) {
+            boost::throw_with_location(EndOfFileException());
+          }
+          if(state->m_packets.empty()) {
+            std::rethrow_exception(std::exchange(state->m_exception, {}));
+          }
+          state->m_batch.swap(state->m_packets);
         }
-        if(!state->m_socket->m_is_read_pending && !state->m_exception) {
-          start(state);
-        }
-        auto is_deadline_started =
-          state->m_packets.empty() && !state->m_exception &&
-            state->m_options.m_timeout != boost::posix_time::pos_infin;
-        if(is_deadline_started) {
-          auto id = ++state->m_deadline_id;
-          state->m_deadline.expires_after(std::chrono::microseconds(
-            state->m_options.m_timeout.total_microseconds()));
-          state->m_deadline.async_wait([=] (const auto& error) {
-            on_deadline(state, id, error);
-          });
-        }
-        while(state->m_packets.empty() && !state->m_exception &&
-            !state->m_is_timed_out && state->m_socket->m_is_open) {
-          state->m_is_available.wait(lock);
-        }
-        if(is_deadline_started) {
-          ++state->m_deadline_id;
-          state->m_deadline.cancel();
-        }
-        if(!state->m_socket->m_is_open ||
-            !state->m_socket->m_socket.is_open()) {
-          boost::throw_with_location(EndOfFileException());
-        }
-        if(std::exchange(state->m_is_timed_out, false)) {
-          boost::throw_with_location(EndOfFileException());
-        }
-        if(state->m_packets.empty()) {
-          std::rethrow_exception(std::exchange(state->m_exception, {}));
-        }
-        auto packet = std::move(state->m_packets.front());
-        state->m_packets.pop_front();
+        auto packet = std::move(state->m_batch.front());
+        state->m_batch.pop_front();
         return packet;
       }();
       if(address) {

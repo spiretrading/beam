@@ -48,6 +48,30 @@ TEST_SUITE("UdpSocket") {
     REQUIRE(receive_buffer == message);
   }
 
+  TEST_CASE("burst_order") {
+    auto server_address = IpAddress("127.0.0.1", 15010);
+    auto client_address = IpAddress("127.0.0.1", 15011);
+    auto options = UdpSocketOptions();
+    options.m_receive_buffer_size = 256 * 1024;
+    auto client_channel =
+      BufferedUdpSocketChannel(server_address, client_address, options);
+    auto server_channel =
+      BufferedUdpSocketChannel(client_address, server_address, options);
+    auto sequence = 0;
+    for(auto i = 0; i != 50; ++i) {
+      for(auto j = 0; j != 100; ++j) {
+        client_channel.get_writer().write(
+          from<SharedBuffer>(std::to_string(sequence + j)));
+      }
+      for(auto j = 0; j != 100; ++j) {
+        auto buffer = SharedBuffer();
+        server_channel.get_reader().read(out(buffer));
+        REQUIRE(buffer == std::to_string(sequence));
+        ++sequence;
+      }
+    }
+  }
+
   TEST_CASE("large_datagram_handling") {
     auto server_address = IpAddress("127.0.0.1", 15002);
     auto client_address = IpAddress("127.0.0.1", 15003);

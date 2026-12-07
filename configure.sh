@@ -21,6 +21,7 @@ main() {
     "Applications/DataStoreProfiler"
     "Applications/HttpFileServer"
     "Applications/MutexProfiler"
+    "Applications/NetworkProfiler"
     "Applications/QueryStressTest"
     "Applications/QueueStressTest"
     "Applications/Scratch"

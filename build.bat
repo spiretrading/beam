@@ -24,6 +24,7 @@ CALL :BuildApp Applications\ClientTemplate %*
 CALL :BuildApp Applications\DataStoreProfiler %*
 CALL :BuildApp Applications\HttpFileServer %*
 CALL :BuildApp Applications\MutexProfiler %*
+CALL :BuildApp Applications\NetworkProfiler %*
 CALL :BuildApp Applications\QueryStressTest %*
 CALL :BuildApp Applications\QueueStressTest %*
 CALL :BuildApp Applications\Scratch %*

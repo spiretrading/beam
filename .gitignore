@@ -380,6 +380,7 @@ Applications/ClientTemplate/ClientTemplate
 Applications/DataStoreProfiler/DataStoreProfiler
 Applications/HttpFileServer/HttpFileServer
 Applications/MutexProfiler/MutexProfiler
+Applications/NetworkProfiler/NetworkProfiler
 Applications/QueryStressTest/QueryStressTest
 Applications/QueueStressTest/QueueStressTest
 Applications/Scratch/Scratch

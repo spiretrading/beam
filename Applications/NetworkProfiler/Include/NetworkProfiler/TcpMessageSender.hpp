@@ -4,13 +4,17 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <Beam/IO/AsyncWriter.hpp>
 #include <Beam/IO/SharedBuffer.hpp>
 #include <Beam/Network/TcpSocketChannel.hpp>
 #include "NetworkProfiler/Datagram.hpp"
 
 namespace Beam {
 
-  /** Writes messages to a TcpReceiveBenchmark over a TCP channel. */
+  /**
+   * Writes messages to a TcpReceiveBenchmark over a TCP channel through an
+   * AsyncWriter, as the MessageProtocol does.
+   */
   class TcpMessageSender {
     public:
 
@@ -30,6 +34,7 @@ namespace Beam {
     private:
       double m_rate;
       TcpSocketChannel m_channel;
+      AsyncWriter<TcpSocketChannel::Writer*> m_writer;
       SharedBuffer m_message;
       Datagram m_datagram;
       std::chrono::steady_clock::time_point m_start;
@@ -38,6 +43,7 @@ namespace Beam {
   inline TcpMessageSender::TcpMessageSender(int port, double rate)
       : m_rate(rate),
         m_channel(IpAddress("127.0.0.1", static_cast<unsigned short>(port))),
+        m_writer(&m_channel.get_writer()),
         m_datagram(),
         m_start(std::chrono::steady_clock::now()) {
     static constexpr auto PAYLOAD_SIZE = std::uint32_t(120);
@@ -57,7 +63,7 @@ namespace Beam {
       std::chrono::steady_clock::now(), due).time_since_epoch().count();
     std::memcpy(m_message.get_mutable_data() + sizeof(std::uint32_t),
       &m_datagram, sizeof(m_datagram));
-    m_channel.get_writer().write(m_message);
+    m_writer.write(m_message);
   }
 }
 

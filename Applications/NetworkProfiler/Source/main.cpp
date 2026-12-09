@@ -35,6 +35,8 @@
 #include "NetworkProfiler/Datagram.hpp"
 #include "NetworkProfiler/Recorder.hpp"
 #include "NetworkProfiler/Report.hpp"
+#include "NetworkProfiler/TcpMessageSender.hpp"
+#include "NetworkProfiler/TcpReceiveBenchmark.hpp"
 #include "NetworkProfiler/UdpReceiveBenchmark.hpp"
 #include "Version.hpp"
 
@@ -43,6 +45,9 @@ using namespace std::chrono;
 
 namespace {
   const auto UDP_RECEIVE_BENCHMARK = std::string("udp_receive");
+  const auto UDP_RECEIVE_ON_DEMAND_BENCHMARK =
+    std::string("udp_receive_on_demand");
+  const auto TCP_RECEIVE_BENCHMARK = std::string("tcp_receive");
 
   struct Settings {
     std::string m_benchmark;
@@ -73,8 +78,11 @@ namespace {
   Settings parse_settings(int argc, const char** argv) {
     auto command = TCLAP::CmdLine("", ' ', "1.0-r" NETWORK_PROFILER_VERSION
       "\nCopyright (C) 2026 Spire Trading Inc.");
-    auto benchmark = TCLAP::ValueArg<std::string>(
-      "b", "benchmark", "The benchmark to run: udp_receive.", true, "", "name");
+    auto benchmark = TCLAP::ValueArg<std::string>("b", "benchmark",
+      "The benchmark to run: udp_receive reads from a "
+      "BufferedUdpSocketChannel, udp_receive_on_demand from a "
+      "UdpSocketChannel, tcp_receive from a TcpSocketChannel.", true, "",
+      "name");
     auto processes = TCLAP::ValueArg<int>("n", "processes",
       "Number of receiving processes, by default one per processor.", false,
       0, "count");
@@ -99,7 +107,9 @@ namespace {
     auto settings = Settings(benchmark.getValue(), processes.getValue(),
       rate.getValue(), seconds(duration.getValue()),
       parse_processors(processors.getValue()), port.getValue());
-    if(settings.m_benchmark != UDP_RECEIVE_BENCHMARK) {
+    if(settings.m_benchmark != UDP_RECEIVE_BENCHMARK &&
+        settings.m_benchmark != UDP_RECEIVE_ON_DEMAND_BENCHMARK &&
+        settings.m_benchmark != TCP_RECEIVE_BENCHMARK) {
       throw std::runtime_error("The benchmark is not known.");
     }
     if(settings.m_processes == 0) {
@@ -121,7 +131,18 @@ namespace {
       std::span<std::uint32_t> delays) {
     auto recorder = Recorder(settings.m_duration, report, delays);
     if(settings.m_benchmark == UDP_RECEIVE_BENCHMARK) {
-      auto benchmark = UdpReceiveBenchmark(settings.m_port + index, recorder);
+      auto benchmark = UdpReceiveBenchmark<BufferedUdpSocketChannel>(
+        settings.m_port + index, recorder);
+      report.m_is_ready = true;
+      benchmark.run();
+    } else if(settings.m_benchmark == UDP_RECEIVE_ON_DEMAND_BENCHMARK) {
+      auto benchmark = UdpReceiveBenchmark<UdpSocketChannel>(
+        settings.m_port + index, recorder);
+      report.m_is_ready = true;
+      benchmark.run();
+    } else {
+      auto benchmark =
+        TcpReceiveBenchmark(settings.m_port + index, recorder);
       report.m_is_ready = true;
       benchmark.run();
     }
@@ -348,6 +369,24 @@ namespace {
       closesocket(descriptor);
     }
 
+    void send_message_loop(std::stop_token token, int port, double rate,
+        const std::atomic_uint64_t& ticks) {
+      try {
+        auto sender = TcpMessageSender(port, rate);
+        auto owed = 0.0;
+        auto tick = ticks.load();
+        while(!token.stop_requested()) {
+          owed += rate * duration<double>(TICK).count();
+          while(owed >= 1) {
+            owed -= 1;
+            sender.send();
+          }
+          ticks.wait(tick);
+          ++tick;
+        }
+      } catch(const EndOfFileException&) {}
+    }
+
     int run_worker(const Settings& settings, int index, Report& report,
         std::span<std::uint32_t> delays) {
       try {
@@ -408,8 +447,13 @@ namespace {
       auto ticker = std::jthread(&tick_loop, std::ref(ticks));
       auto senders = std::vector<std::jthread>();
       for(auto i = 0; i != settings.m_processes; ++i) {
-        senders.emplace_back(&send_loop, settings.m_port + i,
-          settings.m_rate / settings.m_processes, std::cref(ticks));
+        if(settings.m_benchmark == TCP_RECEIVE_BENCHMARK) {
+          senders.emplace_back(&send_message_loop, settings.m_port + i,
+            settings.m_rate / settings.m_processes, std::cref(ticks));
+        } else {
+          senders.emplace_back(&send_loop, settings.m_port + i,
+            settings.m_rate / settings.m_processes, std::cref(ticks));
+        }
       }
       auto is_complete = true;
       for(auto worker : workers) {
@@ -457,6 +501,24 @@ namespace {
         std::this_thread::sleep_until(next);
       }
       ::close(descriptor);
+    }
+
+    void send_message_loop(std::stop_token token, int port, double rate) {
+      constexpr auto TICK = milliseconds(1);
+      try {
+        auto sender = TcpMessageSender(port, rate);
+        auto owed = 0.0;
+        auto next = steady_clock::now();
+        while(!token.stop_requested()) {
+          owed += rate * duration<double>(TICK).count();
+          while(owed >= 1) {
+            owed -= 1;
+            sender.send();
+          }
+          next += TICK;
+          std::this_thread::sleep_until(next);
+        }
+      } catch(const EndOfFileException&) {}
     }
 
     int run_worker(const Settings& settings, int index, Report& report,
@@ -527,8 +589,13 @@ namespace {
       wait(reports);
       auto senders = std::vector<std::jthread>();
       for(auto i = 0; i != settings.m_processes; ++i) {
-        senders.emplace_back(&send_loop, settings.m_port + i,
-          settings.m_rate / settings.m_processes);
+        if(settings.m_benchmark == TCP_RECEIVE_BENCHMARK) {
+          senders.emplace_back(&send_message_loop, settings.m_port + i,
+            settings.m_rate / settings.m_processes);
+        } else {
+          senders.emplace_back(&send_loop, settings.m_port + i,
+            settings.m_rate / settings.m_processes);
+        }
       }
       auto is_complete = true;
       for(auto worker : workers) {

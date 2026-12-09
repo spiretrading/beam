@@ -122,9 +122,11 @@ namespace Beam {
       }
       m_batch.clear();
     } catch(const std::exception&) {
+      m_batch.clear();
       {
         auto lock = std::lock_guard(m_mutex);
         m_exception = std::current_exception();
+        m_pending.clear();
       }
       m_tasks.close();
       boost::throw_with_location(PipeBrokenException());

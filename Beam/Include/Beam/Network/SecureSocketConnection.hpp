@@ -149,15 +149,18 @@ namespace Beam {
         boost::throw_with_location(
           SocketException(error_code.value(), error_code.message()));
       }
-      auto buffer_size =
-        boost::asio::socket_base::send_buffer_size(options.m_write_buffer_size);
-      m_socket->m_socket.lowest_layer().set_option(buffer_size, error_code);
-      if(error_code) {
-        boost::throw_with_location(
-          SocketException(error_code.value(), error_code.message()));
+      if(options.m_write_buffer_size >= 0) {
+        auto buffer_size = boost::asio::socket_base::send_buffer_size(
+          options.m_write_buffer_size);
+        m_socket->m_socket.lowest_layer().set_option(buffer_size, error_code);
+        if(error_code) {
+          boost::throw_with_location(
+            SocketException(error_code.value(), error_code.message()));
+        }
       }
-      auto noDelay = boost::asio::ip::tcp::no_delay(options.m_no_delay_enabled);
-      m_socket->m_socket.lowest_layer().set_option(noDelay, error_code);
+      auto no_delay =
+        boost::asio::ip::tcp::no_delay(options.m_no_delay_enabled);
+      m_socket->m_socket.lowest_layer().set_option(no_delay, error_code);
       if(error_code) {
         boost::throw_with_location(
           SocketException(error_code.value(), error_code.message()));

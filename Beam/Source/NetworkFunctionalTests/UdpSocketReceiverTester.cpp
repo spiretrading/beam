@@ -1,3 +1,6 @@
+#include <atomic>
+#include <string>
+#include <vector>
 #include <doctest/doctest.h>
 #include "Beam/Network/UdpSocketReceiver.hpp"
 #include "Beam/Queues/Queue.hpp"
@@ -95,6 +98,38 @@ TEST_SUITE("UdpSocketReceiver") {
     REQUIRE(data == "prefix" + std::string(message.substr(0, size)));
     REQUIRE(address == IpAddress("127.0.0.1",
       fixture.m_sender.local_endpoint().port()));
+    REQUIRE_FALSE(fixture.m_socket->m_is_read_pending);
+  }
+
+  TEST_CASE("burst") {
+    auto options = UdpSocketOptions();
+    options.m_receive_buffer_size = 128 * 1024;
+    auto fixture = Fixture(options);
+    for(auto i = 0; i != 100; ++i) {
+      fixture.send(std::to_string(i));
+    }
+    auto count = std::atomic_int(0);
+    auto messages = std::vector<std::string>();
+    auto reader = RoutineHandler(spawn([&] {
+      auto packet = DatagramPacket<SharedBuffer>();
+      for(auto i = 0; i != 100; ++i) {
+        reset(packet.get_data());
+        fixture.m_receiver->receive(out(packet));
+        messages.push_back(std::string(
+          packet.get_data().get_data(), packet.get_data().get_size()));
+        ++count;
+      }
+    }));
+    flush_pending_routines();
+    REQUIRE(count == 63);
+    REQUIRE(fixture.m_socket->m_is_read_pending);
+    fixture.m_context.restart();
+    REQUIRE(fixture.m_context.run_one() == 1);
+    reader.wait();
+    REQUIRE(count == 100);
+    for(auto i = 0; i != 100; ++i) {
+      REQUIRE(messages[i] == std::to_string(i));
+    }
     REQUIRE_FALSE(fixture.m_socket->m_is_read_pending);
   }
 

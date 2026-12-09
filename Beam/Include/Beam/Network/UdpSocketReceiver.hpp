@@ -67,6 +67,7 @@ namespace Beam {
         boost::asio::steady_timer m_deadline;
         std::uint64_t m_deadline_id;
         boost::asio::cancellation_signal m_cancellation;
+        int m_direct_count;
 
         State(const UdpSocketOptions& options,
           std::shared_ptr<Details::UdpSocketEntry> socket);
@@ -89,6 +90,11 @@ namespace Beam {
     m_state->m_socket->m_socket.set_option(
       boost::asio::socket_base::receive_buffer_size(
         static_cast<int>(options.m_receive_buffer_size)), error);
+    if(error) {
+      boost::throw_with_location(
+        SocketException(error.value(), error.message()));
+    }
+    m_state->m_socket->m_socket.non_blocking(true, error);
     if(error) {
       boost::throw_with_location(
         SocketException(error.value(), error.message()));
@@ -139,11 +145,13 @@ namespace Beam {
     : m_options(options),
       m_socket(std::move(socket)),
       m_deadline(*m_socket->m_io_context),
-      m_deadline_id(0) {}
+      m_deadline_id(0),
+      m_direct_count(0) {}
 
   template<IsBuffer R>
   std::size_t UdpSocketReceiver::receive(
       Out<R> destination, std::size_t size, IpAddress* address) {
+    static constexpr auto BATCH_SIZE = 64;
     auto state = m_state;
     auto available = destination->grow(
       std::min(size, state->m_options.m_max_datagram_size));
@@ -160,34 +168,50 @@ namespace Beam {
             !state->m_socket->m_socket.is_open()) {
           boost::throw_with_location(EndOfFileException());
         }
-        auto cancellation = boost::asio::cancellation_slot();
-        if(has_timeout) {
-          cancellation = state->m_cancellation.slot();
-          auto id = ++state->m_deadline_id;
-          state->m_deadline.expires_after(std::chrono::microseconds(
-            state->m_options.m_timeout.total_microseconds()));
-          state->m_deadline.async_wait([=] (const auto& error) {
-            on_deadline(state, id, error);
-          });
+        auto error = boost::system::error_code(boost::asio::error::would_block);
+        if(state->m_direct_count != BATCH_SIZE - 1) {
+          count = state->m_socket->m_socket.receive_from(boost::asio::buffer(
+            get_mutable_suffix(*destination, available), available), sender, 0,
+            error);
         }
-        state->m_socket->m_socket.async_receive_from(boost::asio::buffer(
-          get_mutable_suffix(*destination, available), available), sender,
-          boost::asio::bind_cancellation_slot(cancellation,
-            [&, state] (const auto& error, auto size) {
-              auto lock = std::lock_guard(state->m_socket->m_mutex);
-              state->m_cancellation.slot().clear();
-              ++state->m_deadline_id;
-              if(error) {
-                result.get_eval().set_exception(
-                  SocketException(error.value(), error.message()));
-              } else {
-                result.get_eval().set(size);
-              }
-            }));
-        state->m_socket->m_is_read_pending = true;
-        is_read_pending = true;
+        if(!error) {
+          ++state->m_direct_count;
+        } else if(error != boost::asio::error::would_block) {
+          boost::throw_with_location(
+            SocketException(error.value(), error.message()));
+        } else {
+          state->m_direct_count = 0;
+          auto cancellation = boost::asio::cancellation_slot();
+          if(has_timeout) {
+            cancellation = state->m_cancellation.slot();
+            auto id = ++state->m_deadline_id;
+            state->m_deadline.expires_after(std::chrono::microseconds(
+              state->m_options.m_timeout.total_microseconds()));
+            state->m_deadline.async_wait([=] (const auto& error) {
+              on_deadline(state, id, error);
+            });
+          }
+          state->m_socket->m_socket.async_receive_from(boost::asio::buffer(
+            get_mutable_suffix(*destination, available), available), sender,
+            boost::asio::bind_cancellation_slot(cancellation,
+              [&, state] (const auto& error, auto size) {
+                auto lock = std::lock_guard(state->m_socket->m_mutex);
+                state->m_cancellation.slot().clear();
+                ++state->m_deadline_id;
+                if(error) {
+                  result.get_eval().set_exception(
+                    SocketException(error.value(), error.message()));
+                } else {
+                  result.get_eval().set(size);
+                }
+              }));
+          state->m_socket->m_is_read_pending = true;
+          is_read_pending = true;
+        }
       }
-      count = result.get();
+      if(is_read_pending) {
+        count = result.get();
+      }
     } catch(const std::exception&) {
       {
         auto lock = std::lock_guard(state->m_socket->m_mutex);
@@ -202,14 +226,16 @@ namespace Beam {
       destination->shrink(available);
       throw_nested_with_location(EndOfFileException());
     }
-    {
-      auto lock = std::lock_guard(state->m_socket->m_mutex);
-      ++state->m_deadline_id;
-      if(has_timeout) {
-        state->m_deadline.cancel();
+    if(is_read_pending) {
+      {
+        auto lock = std::lock_guard(state->m_socket->m_mutex);
+        ++state->m_deadline_id;
+        if(has_timeout) {
+          state->m_deadline.cancel();
+        }
       }
+      state->m_socket->end_read_operation();
     }
-    state->m_socket->end_read_operation();
     destination->shrink(available - count);
     if(address) {
       *address = IpAddress(sender.address().to_string(), sender.port());

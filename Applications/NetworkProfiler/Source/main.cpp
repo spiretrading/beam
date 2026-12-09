@@ -43,6 +43,8 @@ using namespace std::chrono;
 
 namespace {
   const auto UDP_RECEIVE_BENCHMARK = std::string("udp_receive");
+  const auto UDP_RECEIVE_ON_DEMAND_BENCHMARK =
+    std::string("udp_receive_on_demand");
 
   struct Settings {
     std::string m_benchmark;
@@ -73,8 +75,10 @@ namespace {
   Settings parse_settings(int argc, const char** argv) {
     auto command = TCLAP::CmdLine("", ' ', "1.0-r" NETWORK_PROFILER_VERSION
       "\nCopyright (C) 2026 Spire Trading Inc.");
-    auto benchmark = TCLAP::ValueArg<std::string>(
-      "b", "benchmark", "The benchmark to run: udp_receive.", true, "", "name");
+    auto benchmark = TCLAP::ValueArg<std::string>("b", "benchmark",
+      "The benchmark to run: udp_receive reads from a "
+      "BufferedUdpSocketChannel, udp_receive_on_demand from a "
+      "UdpSocketChannel.", true, "", "name");
     auto processes = TCLAP::ValueArg<int>("n", "processes",
       "Number of receiving processes, by default one per processor.", false,
       0, "count");
@@ -99,7 +103,8 @@ namespace {
     auto settings = Settings(benchmark.getValue(), processes.getValue(),
       rate.getValue(), seconds(duration.getValue()),
       parse_processors(processors.getValue()), port.getValue());
-    if(settings.m_benchmark != UDP_RECEIVE_BENCHMARK) {
+    if(settings.m_benchmark != UDP_RECEIVE_BENCHMARK &&
+        settings.m_benchmark != UDP_RECEIVE_ON_DEMAND_BENCHMARK) {
       throw std::runtime_error("The benchmark is not known.");
     }
     if(settings.m_processes == 0) {
@@ -121,7 +126,13 @@ namespace {
       std::span<std::uint32_t> delays) {
     auto recorder = Recorder(settings.m_duration, report, delays);
     if(settings.m_benchmark == UDP_RECEIVE_BENCHMARK) {
-      auto benchmark = UdpReceiveBenchmark(settings.m_port + index, recorder);
+      auto benchmark = UdpReceiveBenchmark<BufferedUdpSocketChannel>(
+        settings.m_port + index, recorder);
+      report.m_is_ready = true;
+      benchmark.run();
+    } else {
+      auto benchmark = UdpReceiveBenchmark<UdpSocketChannel>(
+        settings.m_port + index, recorder);
       report.m_is_ready = true;
       benchmark.run();
     }

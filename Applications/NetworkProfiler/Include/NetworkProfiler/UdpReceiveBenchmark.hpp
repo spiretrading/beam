@@ -12,9 +12,10 @@
 namespace Beam {
 
   /**
-   * Measures how fast one routine reads datagrams from a
-   * BufferedUdpSocketChannel.
+   * Measures how fast one routine reads datagrams from a UDP channel.
+   * @tparam C The type of UDP channel to read from.
    */
+  template<typename C>
   class UdpReceiveBenchmark {
     public:
 
@@ -30,34 +31,38 @@ namespace Beam {
 
     private:
       Recorder* m_recorder;
-      BufferedUdpSocketChannel m_channel;
+      C m_channel;
       RoutineHandler m_receive_loop;
 
       static UdpSocketOptions make_options();
       void receive_loop();
   };
 
-  inline UdpReceiveBenchmark::UdpReceiveBenchmark(int port, Recorder& recorder)
+  template<typename C>
+  UdpReceiveBenchmark<C>::UdpReceiveBenchmark(int port, Recorder& recorder)
     : m_recorder(&recorder),
       m_channel(IpAddress("127.0.0.1", static_cast<unsigned short>(port)),
         IpAddress("127.0.0.1", static_cast<unsigned short>(port)),
         make_options()) {}
 
-  inline void UdpReceiveBenchmark::run() {
+  template<typename C>
+  void UdpReceiveBenchmark<C>::run() {
     m_receive_loop =
       spawn(std::bind_front(&UdpReceiveBenchmark::receive_loop, this));
     m_receive_loop.wait();
     m_channel.get_connection().close();
   }
 
-  inline UdpSocketOptions UdpReceiveBenchmark::make_options() {
+  template<typename C>
+  UdpSocketOptions UdpReceiveBenchmark<C>::make_options() {
     static constexpr auto RECEIVE_BUFFER_SIZE = 4 * 1024 * 1024;
     auto options = UdpSocketOptions();
     options.m_receive_buffer_size = RECEIVE_BUFFER_SIZE;
     return options;
   }
 
-  inline void UdpReceiveBenchmark::receive_loop() {
+  template<typename C>
+  void UdpReceiveBenchmark<C>::receive_loop() {
     while(!m_recorder->is_complete()) {
       auto buffer = SharedBuffer();
       m_channel.get_reader().read(out(buffer));

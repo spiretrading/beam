@@ -1,4 +1,9 @@
+#include <array>
 #include <future>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
 #include "Beam/IO/SharedBuffer.hpp"
 #include "Beam/Network/MulticastSocketChannel.hpp"
 #include "Beam/Network/TcpServerSocket.hpp"
@@ -368,6 +373,116 @@ TEST_SUITE("TcpSocket") {
       auto expected = std::string("m") + std::to_string(i);
       REQUIRE(echoed_messages[i] == expected);
       REQUIRE(server_received[i] == expected);
+    }
+  }
+
+  TEST_CASE("burst_read") {
+    const auto MESSAGE_COUNT = 1000;
+    const auto MESSAGE_SIZE = 8;
+    auto server_address = IpAddress("127.0.0.1", 15026);
+    auto server = TcpServerSocket(server_address);
+    auto is_written = std::promise<void>();
+    auto server_future = std::async(std::launch::async, [&] {
+      auto channel = server.accept();
+      for(auto i = 0; i < MESSAGE_COUNT; ++i) {
+        auto message = std::to_string(i);
+        message.resize(MESSAGE_SIZE, ' ');
+        channel->get_writer().write(from<SharedBuffer>(message));
+      }
+      is_written.set_value();
+      auto buffer = SharedBuffer();
+      channel->get_reader().read(out(buffer));
+    });
+    auto client_channel = TcpSocketChannel(server_address);
+    is_written.get_future().get();
+    auto received = std::string();
+    while(received.size() < MESSAGE_COUNT * MESSAGE_SIZE) {
+      auto buffer = SharedBuffer();
+      auto read_size =
+        client_channel.get_reader().read(out(buffer), MESSAGE_SIZE);
+      REQUIRE(read_size <= MESSAGE_SIZE);
+      received.append(buffer.get_data(), read_size);
+    }
+    auto expected = std::string();
+    for(auto i = 0; i < MESSAGE_COUNT; ++i) {
+      auto message = std::to_string(i);
+      message.resize(MESSAGE_SIZE, ' ');
+      expected += message;
+    }
+    REQUIRE(received == expected);
+    REQUIRE_FALSE(client_channel.get_reader().poll());
+    client_channel.get_writer().write(from<SharedBuffer>("done"));
+    server_future.get();
+  }
+
+  TEST_CASE("write_exceeding_write_buffer") {
+    const auto PAYLOAD_SIZE = 2 * 1024 * 1024;
+    auto server_address = IpAddress("127.0.0.1", 15027);
+    auto options = TcpSocketOptions();
+    options.m_write_buffer_size = 1024;
+    auto server = TcpServerSocket(server_address, options);
+    auto payload = std::string(PAYLOAD_SIZE, ' ');
+    for(auto i = std::size_t(0); i != payload.size(); ++i) {
+      payload[i] = static_cast<char>('a' + (i / 1021) % 26);
+    }
+    auto server_future = std::async(std::launch::async, [&] {
+      auto channel = server.accept();
+      channel->get_writer().write(from<SharedBuffer>(payload));
+      channel->get_writer().write(from<SharedBuffer>("done"));
+    });
+    auto client_channel = TcpSocketChannel(server_address, options);
+    auto received = std::string();
+    while(received.size() < payload.size() + 4) {
+      auto buffer = SharedBuffer();
+      auto read_size = client_channel.get_reader().read(out(buffer));
+      received.append(buffer.get_data(), read_size);
+    }
+    server_future.get();
+    REQUIRE(received.size() == payload.size() + 4);
+    REQUIRE(received.substr(0, payload.size()) == payload);
+    REQUIRE(received.substr(payload.size()) == "done");
+  }
+
+  TEST_CASE("concurrent_writes") {
+    const auto WRITER_COUNT = 4;
+    const auto MESSAGE_COUNT = 4;
+    const auto MESSAGE_SIZE = 256 * 1024;
+    auto server_address = IpAddress("127.0.0.1", 15028);
+    auto options = TcpSocketOptions();
+    options.m_write_buffer_size = 1024;
+    auto server = TcpServerSocket(server_address, options);
+    auto server_future = std::async(std::launch::async, [&] {
+      auto channel = server.accept();
+      auto writers = std::vector<std::future<void>>();
+      for(auto i = 0; i < WRITER_COUNT; ++i) {
+        writers.push_back(std::async(std::launch::async, [&, i] {
+          auto message = std::string(MESSAGE_SIZE, static_cast<char>('a' + i));
+          for(auto j = 0; j < MESSAGE_COUNT; ++j) {
+            channel->get_writer().write(from<SharedBuffer>(message));
+          }
+        }));
+      }
+      for(auto& writer : writers) {
+        writer.get();
+      }
+    });
+    auto client_channel = TcpSocketChannel(server_address, options);
+    auto received = std::string();
+    while(received.size() < WRITER_COUNT * MESSAGE_COUNT * MESSAGE_SIZE) {
+      auto buffer = SharedBuffer();
+      auto read_size = client_channel.get_reader().read(out(buffer));
+      received.append(buffer.get_data(), read_size);
+    }
+    server_future.get();
+    auto counts = std::array<int, WRITER_COUNT>();
+    for(auto i = std::size_t(0); i != received.size(); i += MESSAGE_SIZE) {
+      auto message = std::string_view(received).substr(i, MESSAGE_SIZE);
+      REQUIRE(message.find_first_not_of(message.front()) ==
+        std::string_view::npos);
+      ++counts[message.front() - 'a'];
+    }
+    for(auto count : counts) {
+      REQUIRE(count == MESSAGE_COUNT);
     }
   }
 

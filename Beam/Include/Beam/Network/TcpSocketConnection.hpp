@@ -159,6 +159,11 @@ namespace Beam {
         boost::throw_with_location(
           SocketException(error_code.value(), error_code.message()));
       }
+      m_socket->m_socket.non_blocking(true, error_code);
+      if(error_code) {
+        boost::throw_with_location(
+          SocketException(error_code.value(), error_code.message()));
+      }
     } catch(const ConnectException&) {
       close();
       throw;

@@ -59,23 +59,17 @@ namespace Beam {
    * sub-expressions.
    * @param first An iterator to the first Expression.
    * @param last An iterator to one past the last Expression.
-   * @return An Expression that represents the logical or over the sequence of
-   *         sub-expressions.
+   * @return The logical OR of the operands, or false for an empty sequence.
    */
   template<std::forward_iterator I>
   Expression disjunction(I first, I last) {
-    if(first == last) {
-      return ConstantExpression(false);
-    }
-    if(first->get_type() != typeid(bool)) {
+    static const auto EMPTY = Expression(ConstantExpression(false));
+    auto result = combine_expressions(first, last, EMPTY, std::logical_or());
+    if(result.get_type() != typeid(bool)) {
       boost::throw_with_location(
         TypeCompatibilityException("Expression must be bool."));
     }
-    if(first + 1 == last) {
-      return *first;
-    } else {
-      return OrExpression(*first, disjunction(first + 1, last));
-    }
+    return result;
   }
 
   inline OrExpression::OrExpression(Expression lhs, Expression rhs)

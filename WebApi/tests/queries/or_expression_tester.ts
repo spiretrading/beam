@@ -60,7 +60,7 @@ describe('OrExpression', () => {
         ConstantExpression.TRUE, ConstantExpression.FALSE)));
     assert.strictEqual(disjunction([ConstantExpression.TRUE,
       ConstantExpression.FALSE, ConstantExpression.TRUE]).toString(),
-      '(or true (or false true))');
+      '(or (or true false) true)');
     assert.throws(
       () => disjunction([new ConstantExpression(new IntValue(1))]), TypeError);
   });

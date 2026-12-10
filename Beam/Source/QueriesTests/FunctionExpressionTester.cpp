@@ -4,6 +4,7 @@
 #include "Beam/Queries/ConstantExpression.hpp"
 #include "Beam/Queries/FunctionExpression.hpp"
 #include "Beam/Queries/StandardFunctionExpressions.hpp"
+#include "Beam/Utilities/ToString.hpp"
 
 using namespace Beam;
 using namespace boost::posix_time;
@@ -25,6 +26,32 @@ namespace {
 }
 
 TEST_SUITE("FunctionExpression") {
+  TEST_CASE("combine_expressions") {
+    auto operands = std::vector<Expression>();
+    auto empty = Expression(ConstantExpression(42));
+    auto calls = 0;
+    auto combine = [&] (const Expression& left, const Expression& right) {
+      ++calls;
+      return max(left, right);
+    };
+    auto result =
+      combine_expressions(operands.begin(), operands.end(), empty, combine);
+    REQUIRE(to_string(result) == "42");
+    REQUIRE(calls == 0);
+    operands.emplace_back(ConstantExpression(1));
+    result =
+      combine_expressions(operands.begin(), operands.end(), empty, combine);
+    REQUIRE(to_string(result) == "1");
+    REQUIRE(calls == 0);
+    for(auto i = 2; i <= 5; ++i) {
+      operands.emplace_back(ConstantExpression(i));
+    }
+    result =
+      combine_expressions(operands.begin(), operands.end(), empty, combine);
+    REQUIRE(to_string(result) == "(max (max (max 1 2) (max 3 4)) 5)");
+    REQUIRE(calls == 4);
+  }
+
   TEST_CASE("empty_function") {
     auto parameters = std::vector<Expression>();
     auto function = FunctionExpression("empty", typeid(double), parameters);

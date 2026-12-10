@@ -1,19 +1,20 @@
 import { describe, it } from 'node:test';
 import * as assert from 'node:assert';
 import { DateTime } from '../../source/definitions';
-import { AndExpression } from '../../source/queries/and_expression';
+import { AndExpression, conjunction } from '../../source/queries/and_expression';
 import { ConstantExpression } from
   '../../source/queries/constant_expression';
-import { checkBoolean, Expression } from '../../source/queries/expression';
+import { checkBoolean, combineExpressions, Expression } from
+  '../../source/queries/expression';
 import { FilteredQuery } from '../../source/queries/filtered_query';
 import { MemberAccessExpression } from
   '../../source/queries/member_access_expression';
 import { NotExpression } from '../../source/queries/not_expression';
-import { OrExpression } from '../../source/queries/or_expression';
+import { disjunction, OrExpression } from '../../source/queries/or_expression';
 import { ParameterExpression } from
   '../../source/queries/parameter_expression';
 import { QueryType } from '../../source/queries/query_type';
-import { makeEquals, makeGreaterEquals } from
+import { makeEquals, makeGreaterEquals, makeMax } from
   '../../source/queries/standard_function_expressions';
 import { DateTimeValue, IntValue } from
   '../../source/queries/standard_values';
@@ -114,6 +115,40 @@ function makeFilter(): FilteredQuery {
 }
 
 describe('Expression', () => {
+  it('combine_expressions', () => {
+    const empty = new ConstantExpression(new IntValue(42));
+    const operands = Object.freeze([1, 2, 3, 4, 5].map(
+      value => new ConstantExpression(new IntValue(value))));
+    assert.strictEqual(combineExpressions([], empty, makeMax), empty);
+    assert.strictEqual(
+      combineExpressions([operands[0]], empty, makeMax), operands[0]);
+    assert.strictEqual(combineExpressions(operands, empty, makeMax).toString(),
+      '(max (max (max 1 2) (max 3 4)) 5)');
+  });
+
+  for(const [build, Branch] of [
+      [conjunction, AndExpression], [disjunction, OrExpression]] as const) {
+    it(`balanced_${build.name}`, () => {
+      const operands = Array.from({length: 3290}, (_, index) =>
+        new ParameterExpression(index, QueryType.BOOL));
+      const expression = build(operands);
+      let index = 0;
+      const visit = (node: Expression, remaining: number) => {
+        if(node instanceof Branch) {
+          assert.ok(remaining > 0);
+          visit(node.left, remaining - 1);
+          visit(node.right, remaining - 1);
+        } else {
+          assert.strictEqual(node, operands[index++]);
+        }
+      };
+      visit(expression, Math.ceil(Math.log2(operands.length)));
+      assert.strictEqual(index, operands.length);
+      const json = JSON.parse(JSON.stringify(expression.toJson()));
+      assert.ok(Expression.fromJson(json).equals(expression));
+    });
+  }
+
   it('nested_json', () => {
     const nested = Expression.nestedToJson(ConstantExpression.TRUE);
     assert.deepStrictEqual(nested,

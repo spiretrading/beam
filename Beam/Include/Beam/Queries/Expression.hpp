@@ -1,6 +1,12 @@
 #ifndef BEAM_QUERIES_EXPRESSION_HPP
 #define BEAM_QUERIES_EXPRESSION_HPP
+#include <functional>
+#include <iterator>
+#include <ranges>
+#include <type_traits>
 #include <typeindex>
+#include <utility>
+#include <vector>
 #include "Beam/Serialization/DataShuttle.hpp"
 #include "Beam/Utilities/Streamable.hpp"
 
@@ -80,6 +86,41 @@ namespace Beam {
       template<IsShuttle S>
       void shuttle(S& shuttle, unsigned int version);
   };
+
+  /**
+   * Combines a sequence of expressions in operand order into a balanced tree.
+   * @param first An iterator to the first expression.
+   * @param last An iterator to one past the last expression.
+   * @param empty The expression to return for an empty sequence.
+   * @param combine An associative operation that builds an expression from two
+   *        operands.
+   * @return The combined expression, or the operand itself for a singleton.
+   */
+  template<std::forward_iterator I, typename F>
+    requires std::is_invocable_r_v<Expression, F&, Expression, Expression>
+  Expression combine_expressions(I first, I last, Expression empty, F combine) {
+    if(first == last) {
+      return empty;
+    }
+    if(std::next(first) == last) {
+      return *first;
+    }
+    auto operands = std::vector<Expression>(
+      std::from_range, std::ranges::subrange(first, last));
+    auto size = operands.size();
+    while(size > 1) {
+      auto pairs = size / 2;
+      for(auto i = std::size_t(0); i < pairs; ++i) {
+        operands[i] = std::invoke(
+          combine, std::move(operands[2 * i]), std::move(operands[2 * i + 1]));
+      }
+      if(size % 2 != 0) {
+        operands[pairs] = std::move(operands[size - 1]);
+      }
+      size = pairs + size % 2;
+    }
+    return std::move(operands.front());
+  }
 
   template<std::derived_from<VirtualExpression> T>
   Expression::Expression(T&& value)

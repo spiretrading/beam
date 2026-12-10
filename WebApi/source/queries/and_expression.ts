@@ -1,5 +1,5 @@
 import { ConstantExpression } from './constant_expression';
-import { checkBoolean, Expression } from './expression';
+import { checkBoolean, combineExpressions, Expression } from './expression';
 import { QueryType } from './query_type';
 
 /** An Expression that evaluates to the logical and of its operands. */
@@ -61,16 +61,11 @@ export class AndExpression extends Expression {
  * Returns an Expression representing the logical and over a sequence of
  * sub-expressions.
  * @param expressions - The sub-expressions to combine.
+ * @return The logical AND of the operands, or true for an empty sequence.
  */
-export function conjunction(expressions: Expression[]): Expression {
-  if(expressions.length === 0) {
-    return ConstantExpression.FALSE;
-  }
-  let result = checkBoolean(expressions[expressions.length - 1]);
-  for(let i = expressions.length - 2; i >= 0; --i) {
-    result = new AndExpression(expressions[i], result);
-  }
-  return result;
+export function conjunction(expressions: readonly Expression[]): Expression {
+  return checkBoolean(combineExpressions(expressions, ConstantExpression.TRUE,
+    (left, right) => new AndExpression(left, right)));
 }
 
 const NAME = 'Beam.Queries.AndExpression';

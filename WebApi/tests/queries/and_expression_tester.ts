@@ -52,7 +52,7 @@ describe('AndExpression', () => {
   });
 
   it('conjunction', () => {
-    assert.ok(conjunction([]).equals(ConstantExpression.FALSE));
+    assert.ok(conjunction([]).equals(ConstantExpression.TRUE));
     assert.ok(conjunction(
       [ConstantExpression.TRUE]).equals(ConstantExpression.TRUE));
     assert.ok(conjunction([ConstantExpression.TRUE, ConstantExpression.FALSE]).
@@ -60,7 +60,7 @@ describe('AndExpression', () => {
         ConstantExpression.TRUE, ConstantExpression.FALSE)));
     assert.strictEqual(conjunction([ConstantExpression.TRUE,
       ConstantExpression.FALSE, ConstantExpression.TRUE]).toString(),
-      '(and true (and false true))');
+      '(and (and true false) true)');
     assert.throws(
       () => conjunction([new ConstantExpression(new IntValue(1))]), TypeError);
   });

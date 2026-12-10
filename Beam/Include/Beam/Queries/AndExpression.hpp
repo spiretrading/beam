@@ -58,23 +58,17 @@ namespace Beam {
    * sub-Expressions.
    * @param first An iterator to the first Expression.
    * @param last An iterator to one past the last Expression.
-   * @return An Expression that represents the logical and over the sequence of
-   *         sub-Expressions.
+   * @return The logical AND of the operands, or true for an empty sequence.
    */
   template<std::forward_iterator I>
   Expression conjunction(I first, I last) {
-    if(first == last) {
-      return ConstantExpression(false);
-    }
-    if(first->get_type() != typeid(bool)) {
+    static const auto EMPTY = Expression(ConstantExpression(true));
+    auto result = combine_expressions(first, last, EMPTY, std::logical_and());
+    if(result.get_type() != typeid(bool)) {
       boost::throw_with_location(
         TypeCompatibilityException("Expression must be bool."));
     }
-    if(first + 1 == last) {
-      return *first;
-    } else {
-      return AndExpression(*first, conjunction(first + 1, last));
-    }
+    return result;
   }
 
   inline AndExpression::AndExpression(Expression lhs, Expression rhs)

@@ -21,8 +21,10 @@ if(WIN32)
   target_link_libraries(UidServer PUBLIC Bcrypt crypt32 Secur32.Lib shlwapi)
 endif()
 beam_install_target(UidServer "${PROJECT_BINARY_DIR}/Application")
-install(FILES Application/config.default.yml Application/setup.py
-  ../Python/setup_utils.py DESTINATION "${PROJECT_BINARY_DIR}/Application")
+install(FILES Application/config.default.yml
+  Application/data_store_migration.py Application/setup.py
+  ../Python/data_store_migration_utils.py ../Python/setup_utils.py
+  DESTINATION "${PROJECT_BINARY_DIR}/Application")
 if(UNIX)
   install(PROGRAMS Application/check.sh Application/start.sh
     Application/stop.sh DESTINATION "${PROJECT_BINARY_DIR}/Application")

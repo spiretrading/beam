@@ -1,0 +1,3 @@
+@ECHO OFF
+CALL "%~dp0..\..\Beam\version.bat" MUTEX_CONVOY_PROFILER
+EXIT /B %ERRORLEVEL%

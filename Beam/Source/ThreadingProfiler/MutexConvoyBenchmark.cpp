@@ -69,9 +69,22 @@ namespace {
     return usage.m_user + usage.m_system;
   }
 
+  double get_target(const Settings& settings, seconds time) {
+    auto target = 0.0;
+    auto end = seconds(0);
+    for(auto& stage : settings.m_stages) {
+      target = stage.m_rate;
+      end += stage.m_duration;
+      if(time <= end) {
+        break;
+      }
+    }
+    return target;
+  }
+
   void pace(const Settings& settings,
       const std::vector<std::unique_ptr<Worker>>& workers,
-      std::atomic<double>& target, std::atomic_bool& is_complete) {
+      std::atomic_bool& is_complete) {
     static constexpr auto TICK = milliseconds(1);
     static constexpr auto SEED = 20261211;
     auto generator = std::mt19937_64(SEED);
@@ -82,7 +95,6 @@ namespace {
     auto previous = arrivals;
     auto owed = std::vector<double>(workers.size());
     for(auto& stage : settings.m_stages) {
-      target = stage.m_rate;
       end += stage.m_duration;
       while(true) {
         auto index = static_cast<std::size_t>(
@@ -109,7 +121,7 @@ namespace {
 
   void report(const Settings& settings,
       const std::vector<std::unique_ptr<Worker>>& workers,
-      const std::atomic<double>& target, const std::atomic_bool& is_complete) {
+      const std::atomic_bool& is_complete) {
     static constexpr auto INTERVAL = seconds(1);
     auto delays = std::vector<std::uint32_t>();
     auto messages = std::uint64_t(0);
@@ -117,7 +129,7 @@ namespace {
     auto processor_time = load_processor_time();
     auto next = steady_clock::now();
     for(auto time = 1; !is_complete; ++time) {
-      auto rate = target.load();
+      auto rate = get_target(settings, seconds(time));
       next += INTERVAL;
       std::this_thread::sleep_until(next);
       auto total_messages = std::uint64_t(0);
@@ -252,11 +264,10 @@ void MutexConvoyBenchmark::run() {
   for(auto i = 0; i != m_settings.m_workers; ++i) {
     workers.push_back(std::make_unique<Worker>(m_settings, tables, i));
   }
-  auto target = std::atomic<double>(0);
   auto is_complete = std::atomic_bool(false);
   auto pacer = std::jthread(&pace, std::cref(m_settings), std::cref(workers),
-    std::ref(target), std::ref(is_complete));
-  report(m_settings, workers, target, is_complete);
+    std::ref(is_complete));
+  report(m_settings, workers, is_complete);
   pacer.join();
   for(auto& worker : workers) {
     worker->close();

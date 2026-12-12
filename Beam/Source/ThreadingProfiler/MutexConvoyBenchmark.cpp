@@ -10,6 +10,7 @@
 #include <random>
 #include <thread>
 #include <unordered_map>
+#include "Beam/Profiler/Pacer.hpp"
 #include "Beam/Profiler/Usage.hpp"
 #include "Beam/Queues/Queue.hpp"
 #include "Beam/Routines/RoutineHandler.hpp"
@@ -103,7 +104,7 @@ namespace {
         if(arrival >= end) {
           break;
         }
-        std::this_thread::sleep_until(arrival);
+        Pacer::wait(arrival);
         owed[index] += stage.m_rate / workers.size() *
           duration<double>(arrival - previous[index]).count();
         auto count = static_cast<int>(owed[index]);
@@ -131,7 +132,7 @@ namespace {
     for(auto time = 1; !is_complete; ++time) {
       auto rate = get_target(settings, seconds(time));
       next += INTERVAL;
-      std::this_thread::sleep_until(next);
+      Pacer::wait(next);
       auto total_messages = std::uint64_t(0);
       auto total_waits = std::uint64_t(0);
       delays.clear();

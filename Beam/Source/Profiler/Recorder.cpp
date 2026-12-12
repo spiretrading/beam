@@ -41,6 +41,7 @@ void Recorder::record(const Datagram& datagram) {
 
 void Recorder::report() {
   auto usage = load_usage();
+  auto elapsed = duration<double>(steady_clock::now() - m_start).count();
   m_report->m_count = m_count;
   m_report->m_lost = m_last - m_first + 1 - m_count;
   m_report->m_threads = count_threads();
@@ -48,8 +49,7 @@ void Recorder::report() {
     usage.m_voluntary_switches - m_usage.m_voluntary_switches;
   m_report->m_involuntary_switches =
     usage.m_involuntary_switches - m_usage.m_involuntary_switches;
-  m_report->m_elapsed =
-    duration<double>(steady_clock::now() - m_start).count();
+  m_report->m_elapsed = elapsed;
   m_report->m_user = usage.m_user - m_usage.m_user;
   m_report->m_system = usage.m_system - m_usage.m_system;
 }

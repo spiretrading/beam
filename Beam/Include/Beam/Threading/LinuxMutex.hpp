@@ -3,6 +3,7 @@
 #if defined(__linux__) && defined(__x86_64__)
 #include <features.h>
 #if defined(__GLIBC__)
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cerrno>
@@ -45,6 +46,8 @@ namespace Beam::Details {
       static constexpr auto HANDOFF = std::uintptr_t(4);
       static constexpr auto ENTER_SPIN_COUNT = 64;
       static constexpr auto ACQUIRE_SPIN_COUNT = 32;
+      static constexpr auto ACQUIRE_SPIN_INTERVAL =
+        std::chrono::nanoseconds(40);
       static constexpr auto LOCK_SPIN_COUNT = 512;
       static constexpr auto HANDOFF_DELAY = std::chrono::milliseconds(1);
       struct Waiter {
@@ -122,6 +125,7 @@ namespace Beam::Details {
         std::array<DeadlineSet, 2> m_deadlines;
         ExpiredSet m_expired;
         std::array<int, 2> m_timers = {-1, -1};
+        int m_pause_count = measure_pause_count();
       };
       class Guard {
         public:
@@ -131,6 +135,7 @@ namespace Beam::Details {
         private:
           bool m_previous;
       };
+      static int measure_pause_count();
       static State& get_state();
       static bool& is_entered();
       static pid_t get_thread_id();
@@ -273,6 +278,24 @@ namespace Beam::Details {
 
   inline LinuxMutex::Guard::~Guard() {
     is_entered() = m_previous;
+  }
+
+  inline int LinuxMutex::measure_pause_count() {
+    static constexpr auto TRIAL_COUNT = 8;
+    static constexpr auto PAUSE_COUNT = 1024;
+    auto duration = std::chrono::steady_clock::duration::max();
+    for(auto i = 0; i != TRIAL_COUNT; ++i) {
+      auto start = std::chrono::steady_clock::now();
+      for(auto j = 0; j != PAUSE_COUNT; ++j) {
+        __builtin_ia32_pause();
+      }
+      duration = std::min(duration, std::chrono::steady_clock::now() - start);
+    }
+    duration = std::max(duration, std::chrono::steady_clock::duration(1));
+    auto interval = std::chrono::duration_cast<
+      std::chrono::steady_clock::duration>(ACQUIRE_SPIN_INTERVAL);
+    return std::max(1, static_cast<int>(
+      (2 * PAUSE_COUNT * interval + duration) / (2 * duration)));
   }
 
   inline LinuxMutex::State& LinuxMutex::get_state() {
@@ -519,7 +542,9 @@ namespace Beam::Details {
     if(mutex->__data.__owner != get_thread_id()) {
       auto state = std::atomic_ref(mutex->__data.__list.__prev);
       for(auto i = 0; i != ACQUIRE_SPIN_COUNT; ++i) {
-        __builtin_ia32_pause();
+        for(auto j = 0; j != runtime.m_pause_count; ++j) {
+          __builtin_ia32_pause();
+        }
         auto bits = reinterpret_cast<std::uintptr_t>(
           state.load(std::memory_order_relaxed));
         if((bits & HANDOFF) != 0) {

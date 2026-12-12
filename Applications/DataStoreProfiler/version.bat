@@ -1,3 +1,0 @@
-@ECHO OFF
-CALL "%~dp0..\..\Beam\version.bat" DATA_STORE_PROFILER
-EXIT /B %ERRORLEVEL%

@@ -21,16 +21,11 @@ IF !PARALLEL! EQU 1 (
 )
 CALL :BuildApp Applications\AdminClient %*
 CALL :BuildApp Applications\ClientTemplate %*
-CALL :BuildApp Applications\DataStoreProfiler %*
 CALL :BuildApp Applications\HttpFileServer %*
-CALL :BuildApp Applications\MutexConvoyProfiler %*
-CALL :BuildApp Applications\MutexProfiler %*
-CALL :BuildApp Applications\NetworkProfiler %*
 CALL :BuildApp Applications\QueryStressTest %*
 CALL :BuildApp Applications\QueueStressTest %*
 CALL :BuildApp Applications\Scratch %*
 CALL :BuildApp Applications\ServiceLocator %*
-CALL :BuildApp Applications\ServiceProtocolProfiler %*
 CALL :BuildApp Applications\ServletTemplate %*
 CALL :BuildApp Applications\UidServer %*
 CALL :BuildApp Applications\WebSocketEchoServer %*

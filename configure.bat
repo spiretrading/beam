@@ -11,16 +11,11 @@ SET "BEAM_SETUP_DIRECTORY=!DEPENDENCIES!"
 CALL :Configure WebApi %*
 CALL :Configure Applications\AdminClient %*
 CALL :Configure Applications\ClientTemplate %*
-CALL :Configure Applications\DataStoreProfiler %*
 CALL :Configure Applications\HttpFileServer %*
-CALL :Configure Applications\MutexConvoyProfiler %*
-CALL :Configure Applications\MutexProfiler %*
-CALL :Configure Applications\NetworkProfiler %*
 CALL :Configure Applications\QueryStressTest %*
 CALL :Configure Applications\QueueStressTest %*
 CALL :Configure Applications\Scratch %*
 CALL :Configure Applications\ServiceLocator %*
-CALL :Configure Applications\ServiceProtocolProfiler %*
 CALL :Configure Applications\ServletTemplate %*
 CALL :Configure Applications\UidServer %*
 CALL :Configure Applications\WebSocketEchoServer %*

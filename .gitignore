@@ -372,21 +372,17 @@ node_modules/
 # Build outputs
 **/Dependencies
 Applications/*/Application/
+Beam/Config/*/*Profiler
 Beam/Config/*/*Tests
 
 # Application executables (Linux/macOS builds without extension)
 Applications/AdminClient/AdminClient
 Applications/ClientTemplate/ClientTemplate
-Applications/DataStoreProfiler/DataStoreProfiler
 Applications/HttpFileServer/HttpFileServer
-Applications/MutexConvoyProfiler/MutexConvoyProfiler
-Applications/MutexProfiler/MutexProfiler
-Applications/NetworkProfiler/NetworkProfiler
 Applications/QueryStressTest/QueryStressTest
 Applications/QueueStressTest/QueueStressTest
 Applications/Scratch/Scratch
 Applications/ServiceLocator/ServiceLocator
-Applications/ServiceProtocolProfiler/ServiceProtocolProfiler
 Applications/ServletTemplate/ServletTemplate
 Applications/UidServer/UidServer
 Applications/WebSocketEchoServer/WebSocketEchoServer
@@ -396,4 +392,5 @@ Beam/Config/Python/**/beam.exp
 Beam/Config/Python/**/beam.pyd
 Beam/Libraries/*/aspen.pyd
 Beam/Libraries/*/beam.pyd
+Beam/Profilers/*/*Profiler
 Beam/Tests/*/*Tests

@@ -1,4 +1,0 @@
----
-server:
-  interface: "$local_interface:15050"
-...

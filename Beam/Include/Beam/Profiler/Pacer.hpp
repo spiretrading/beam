@@ -14,12 +14,16 @@ namespace Beam {
       static constexpr auto INTERVAL = std::chrono::milliseconds(1);
 
       /**
+       * Blocks the calling thread until a point in time.
+       * @param position The point in time to wake at.
+       */
+      static void wait(std::chrono::steady_clock::time_point position);
+
+      /**
        * Constructs a Pacer.
        * @param rate The number of messages due per second.
        */
       explicit Pacer(double rate);
-
-      ~Pacer();
 
       /**
        * Sends every message that comes due, tick by tick, until asked to stop.
@@ -31,13 +35,6 @@ namespace Beam {
 
     private:
       double m_rate;
-      #ifdef _WIN32
-        void* m_timer;
-      #endif
-
-      Pacer(const Pacer&) = delete;
-      Pacer& operator =(const Pacer&) = delete;
-      void wait(std::chrono::steady_clock::time_point position);
   };
 
   template<std::invocable F>

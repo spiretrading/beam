@@ -27,14 +27,6 @@ def setup_application(application, arg_vars, *args):
     os.chdir(root_path)
 
 
-def setup_application_with_mysql(server, arg_vars):
-  if arg_vars['mysql_password'] is None:
-    arg_vars = arg_vars.copy()
-    arg_vars['mysql_password'] = arg_vars['password']
-  setup_application(server, arg_vars, 'mysql_address', 'mysql_username',
-    'mysql_password', 'mysql_schema')
-
-
 def setup_server(server, arg_vars):
   setup_application(server, arg_vars, 'local', 'world', 'address', 'password')
 
@@ -88,10 +80,8 @@ def main():
   setup_application('AdminClient', admin_client_arg_vars, 'address', 'username',
     'password', 'public_key')
   setup_application('ClientTemplate', arg_vars, 'local')
-  setup_application_with_mysql('DataStoreProfiler', arg_vars)
   setup_application('HttpFileServer', arg_vars, 'local', 'world')
   setup_service_locator(arg_vars)
-  setup_application('ServiceProtocolProfiler', arg_vars, 'local')
   setup_application('ServletTemplate', arg_vars, 'local')
   setup_server_with_mysql('UidServer', arg_vars)
   setup_application('WebSocketEchoServer', arg_vars, 'local', 'world')

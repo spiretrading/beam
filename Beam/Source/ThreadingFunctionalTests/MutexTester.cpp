@@ -84,6 +84,44 @@ TEST_SUITE("Mutex") {
     REQUIRE(is_acquired);
   }
 
+  TEST_CASE_TEMPLATE(
+      "routine_handoff_progress", T, std::mutex, std::recursive_mutex) {
+    if(Details::Scheduler::get().get_thread_count() < 2) {
+      return;
+    }
+    auto mutex = T();
+    auto acquired = Async<void>();
+    auto ready = Async<void>();
+    auto release = std::atomic_bool(false);
+    auto result = Async<bool>();
+    auto owner = spawn([&] {
+      auto lock = std::unique_lock(mutex);
+      acquired.get_eval().set();
+      ready.get();
+      lock.unlock();
+      auto is_acquired = mutex.try_lock();
+      if(is_acquired) {
+        mutex.unlock();
+      }
+      release.store(true);
+      release.notify_one();
+      return is_acquired;
+    }, Details::Scheduler::DEFAULT_STACK_SIZE, 1, result.get_eval());
+    acquired.get();
+    auto waiter = spawn([&] {
+      auto lock = std::lock_guard(mutex);
+    }, Details::Scheduler::DEFAULT_STACK_SIZE, 0);
+    auto witness = spawn([&] {
+      ready.get_eval().set();
+      release.wait(false);
+    }, Details::Scheduler::DEFAULT_STACK_SIZE, 0);
+    auto is_acquired = result.get();
+    wait(owner);
+    wait(waiter);
+    wait(witness);
+    REQUIRE(is_acquired);
+  }
+
   TEST_CASE_TEMPLATE("same_context_contention", T, std::mutex,
       std::recursive_mutex) {
     auto mutex = T();

@@ -1,3 +1,0 @@
-@ECHO OFF
-CALL "%~dp0..\..\Beam\version.bat" SERVICE_PROTOCOL_PROFILER
-EXIT /B %ERRORLEVEL%

@@ -1,0 +1,7 @@
+file(GLOB_RECURSE header_files ${BEAM_INCLUDE_PATH}/Beam/Profiler/*.hpp)
+file(GLOB_RECURSE source_files ${BEAM_SOURCE_PATH}/Profiler/*.cpp)
+add_library(BeamProfiler STATIC ${header_files} ${source_files})
+beam_configure_target(BeamProfiler DEPENDENCIES BOOST TCLAP)
+set_property(GLOBAL APPEND PROPERTY BEAM_BUILD_TARGETS BeamProfiler)
+set_source_files_properties(${header_files} PROPERTIES HEADER_FILE_ONLY TRUE)
+target_link_libraries(BeamProfiler PUBLIC BeamRoutines)

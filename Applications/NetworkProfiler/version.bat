@@ -1,3 +1,0 @@
-@ECHO OFF
-CALL "%~dp0..\..\Beam\version.bat" NETWORK_PROFILER
-EXIT /B %ERRORLEVEL%

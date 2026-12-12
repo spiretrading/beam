@@ -3,9 +3,11 @@
 #if defined(__linux__) && defined(__x86_64__)
 #include <features.h>
 #if defined(__GLIBC__)
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -41,8 +43,13 @@ namespace Beam::Details {
     private:
       static constexpr auto LOCKED = std::uintptr_t(1);
       static constexpr auto HAS_WAITERS = std::uintptr_t(2);
+      static constexpr auto HANDOFF = std::uintptr_t(4);
       static constexpr auto ENTER_SPIN_COUNT = 64;
+      static constexpr auto ACQUIRE_SPIN_COUNT = 32;
+      static constexpr auto ACQUIRE_SPIN_INTERVAL =
+        std::chrono::nanoseconds(40);
       static constexpr auto LOCK_SPIN_COUNT = 512;
+      static constexpr auto HANDOFF_DELAY = std::chrono::milliseconds(1);
       struct Waiter {
         void* m_key;
         Routine* m_routine;
@@ -52,6 +59,7 @@ namespace Beam::Details {
         std::atomic_bool m_is_notified;
         bool m_is_suspended;
         pid_t m_thread;
+        std::chrono::steady_clock::time_point m_start;
         int m_result;
         clockid_t m_clock;
         timespec m_deadline;
@@ -117,6 +125,7 @@ namespace Beam::Details {
         std::array<DeadlineSet, 2> m_deadlines;
         ExpiredSet m_expired;
         std::array<int, 2> m_timers = {-1, -1};
+        int m_pause_count = measure_pause_count();
       };
       class Guard {
         public:
@@ -126,6 +135,7 @@ namespace Beam::Details {
         private:
           bool m_previous;
       };
+      static int measure_pause_count();
       static State& get_state();
       static bool& is_entered();
       static pid_t get_thread_id();
@@ -138,7 +148,8 @@ namespace Beam::Details {
       static void unlink(Waiter& waiter);
       static void suspend(Waiter& waiter,
         std::unique_lock<NativeMutex>& bucket_lock);
-      static Routine* notify(Bucket& bucket, void* key);
+      static Waiter* get_head(pthread_mutex_t* mutex);
+      static void set_head(pthread_mutex_t* mutex, Waiter* head);
       static int acquire(pthread_mutex_t* mutex, Routine& routine);
       static int acquire(pthread_mutex_t* mutex, Routine* routine,
         std::uintptr_t& state, bool selected);
@@ -217,6 +228,7 @@ namespace Beam::Details {
       m_is_notified(false),
       m_is_suspended(false),
       m_thread(get_thread_id()),
+      m_start(),
       m_result(0),
       m_clock(CLOCK_REALTIME),
       m_deadline(),
@@ -268,6 +280,24 @@ namespace Beam::Details {
     is_entered() = m_previous;
   }
 
+  inline int LinuxMutex::measure_pause_count() {
+    static constexpr auto TRIAL_COUNT = 8;
+    static constexpr auto PAUSE_COUNT = 1024;
+    auto duration = std::chrono::steady_clock::duration::max();
+    for(auto i = 0; i != TRIAL_COUNT; ++i) {
+      auto start = std::chrono::steady_clock::now();
+      for(auto j = 0; j != PAUSE_COUNT; ++j) {
+        __builtin_ia32_pause();
+      }
+      duration = std::min(duration, std::chrono::steady_clock::now() - start);
+    }
+    duration = std::max(duration, std::chrono::steady_clock::duration(1));
+    auto interval = std::chrono::duration_cast<
+      std::chrono::steady_clock::duration>(ACQUIRE_SPIN_INTERVAL);
+    return std::max(1, static_cast<int>(
+      (2 * PAUSE_COUNT * interval + duration) / (2 * duration)));
+  }
+
   inline LinuxMutex::State& LinuxMutex::get_state() {
     static auto state = new State();
     return *state;
@@ -307,7 +337,7 @@ namespace Beam::Details {
 
   inline std::uintptr_t LinuxMutex::enter(pthread_mutex_t* mutex) {
     static_assert(std::atomic_ref<__pthread_list_t*>::is_always_lock_free);
-    static_assert(alignof(Routine) > (LOCKED | HAS_WAITERS));
+    static_assert(alignof(Routine) > (LOCKED | HAS_WAITERS | HANDOFF));
     auto state = std::atomic_ref(mutex->__data.__list.__prev);
     auto value = state.load(std::memory_order_relaxed);
     auto count = 0;
@@ -366,55 +396,44 @@ namespace Beam::Details {
     }
   }
 
-  inline Routine* LinuxMutex::notify(Bucket& bucket, void* key) {
-    for(auto waiter = bucket.m_waiters; waiter; waiter = waiter->m_next) {
-      if(waiter->m_key == key) {
-        if(!waiter->m_is_notified.load(std::memory_order_relaxed)) {
-          waiter->m_is_notified.store(true, std::memory_order_release);
-          if(waiter->m_is_suspended) {
-            if(waiter->m_routine) {
-              return waiter->m_routine;
-            }
-            waiter->m_notification.notify_one();
-          }
-        }
-        break;
-      }
-    }
-    return nullptr;
+  inline LinuxMutex::Waiter* LinuxMutex::get_head(pthread_mutex_t* mutex) {
+    return reinterpret_cast<Waiter*>(mutex->__data.__list.__next);
+  }
+
+  inline void LinuxMutex::set_head(pthread_mutex_t* mutex, Waiter* head) {
+    mutex->__data.__list.__next = reinterpret_cast<__pthread_list_t*>(head);
   }
 
   inline int LinuxMutex::acquire(pthread_mutex_t* mutex, Routine& routine) {
     auto state = std::atomic_ref(mutex->__data.__list.__prev);
     auto owner = reinterpret_cast<std::uintptr_t>(&routine);
+    auto expected = state.load(std::memory_order_relaxed);
+    auto bits = reinterpret_cast<std::uintptr_t>(expected);
     if(mutex->__data.__kind == PTHREAD_MUTEX_RECURSIVE &&
-        (reinterpret_cast<std::uintptr_t>(
-          state.load(std::memory_order_relaxed)) &
-          ~(LOCKED | HAS_WAITERS)) == owner) {
+        (bits & ~(LOCKED | HAS_WAITERS | HANDOFF)) == owner) {
       return get_state().m_try_lock(mutex);
     }
-    auto expected = static_cast<__pthread_list_t*>(nullptr);
-    if(!state.compare_exchange_strong(expected,
-        reinterpret_cast<__pthread_list_t*>(owner | LOCKED),
+    if((bits & ~HAS_WAITERS) != 0 || !state.compare_exchange_strong(expected,
+        reinterpret_cast<__pthread_list_t*>(owner | bits | LOCKED),
         std::memory_order_acquire, std::memory_order_relaxed)) {
       return EBUSY;
     }
     auto result = get_state().m_try_lock(mutex);
     if(result != 0) {
-      leave(mutex, 0);
+      leave(mutex, bits);
       return result;
     }
-    leave(mutex, owner);
+    leave(mutex, owner | bits);
     return 0;
   }
 
   inline int LinuxMutex::acquire(pthread_mutex_t* mutex, Routine* routine,
       std::uintptr_t& state, bool selected) {
-    auto owner = reinterpret_cast<Routine*>(state & ~HAS_WAITERS);
+    auto owner = reinterpret_cast<Routine*>(state & ~(HAS_WAITERS | HANDOFF));
     if(owner && owner != routine) {
       return EBUSY;
     }
-    if((state & HAS_WAITERS) != 0 && !selected) {
+    if((state & HANDOFF) != 0 && !selected) {
       if(owner != routine ||
           mutex->__data.__kind != PTHREAD_MUTEX_RECURSIVE ||
           mutex->__data.__owner != get_thread_id()) {
@@ -424,7 +443,7 @@ namespace Beam::Details {
     auto result = get_state().m_try_lock(mutex);
     if(result == 0) {
       state = reinterpret_cast<std::uintptr_t>(routine) |
-        (state & HAS_WAITERS);
+        (state & (HAS_WAITERS | HANDOFF));
     }
     return result;
   }
@@ -441,16 +460,15 @@ namespace Beam::Details {
       leave(mutex, state);
       return result;
     }
-    auto entry = &bucket.m_waiters;
-    auto should_spin = mutex->__data.__owner != waiter.m_thread;
-    while(*entry) {
-      if((*entry)->m_key == mutex &&
-          (*entry)->m_thread == waiter.m_thread) {
-        should_spin = false;
-      }
-      entry = &(*entry)->m_next;
+    auto head = get_head(mutex);
+    auto should_spin = !head && mutex->__data.__owner != waiter.m_thread;
+    if(head) {
+      head->m_tail->m_next = &waiter;
+      head->m_tail = &waiter;
+    } else {
+      waiter.m_tail = &waiter;
+      set_head(mutex, &waiter);
     }
-    *entry = &waiter;
     state |= HAS_WAITERS;
     while(true) {
       waiter.m_is_notified.store(false, std::memory_order_relaxed);
@@ -474,19 +492,33 @@ namespace Beam::Details {
       bucket_lock.lock();
       result = acquire(mutex, routine, state, true);
       if(result == EBUSY) {
+        auto now = std::chrono::steady_clock::now();
+        if(waiter.m_start == std::chrono::steady_clock::time_point()) {
+          waiter.m_start = now;
+        } else if(now - waiter.m_start >= HANDOFF_DELAY) {
+          state |= HANDOFF;
+        }
         continue;
       }
-      entry = &bucket.m_waiters;
-      auto has_waiters = false;
-      while(*entry) {
-        if(*entry == &waiter) {
-          *entry = waiter.m_next;
-        } else {
-          has_waiters |= (*entry)->m_key == mutex;
-          entry = &(*entry)->m_next;
+      head = get_head(mutex);
+      if(head == &waiter) {
+        head = waiter.m_next;
+        if(head) {
+          head->m_tail = waiter.m_tail;
+        }
+        set_head(mutex, head);
+      } else {
+        auto previous = head;
+        while(previous->m_next != &waiter) {
+          previous = previous->m_next;
+        }
+        previous->m_next = waiter.m_next;
+        if(head->m_tail == &waiter) {
+          head->m_tail = previous;
         }
       }
-      if(!has_waiters) {
+      state &= ~HANDOFF;
+      if(!head) {
         state &= ~HAS_WAITERS;
       }
       leave(mutex, state);
@@ -506,6 +538,25 @@ namespace Beam::Details {
     auto result = acquire(mutex, *routine);
     if(result != EBUSY) {
       return result;
+    }
+    if(mutex->__data.__owner != get_thread_id()) {
+      auto state = std::atomic_ref(mutex->__data.__list.__prev);
+      for(auto i = 0; i != ACQUIRE_SPIN_COUNT; ++i) {
+        for(auto j = 0; j != runtime.m_pause_count; ++j) {
+          __builtin_ia32_pause();
+        }
+        auto bits = reinterpret_cast<std::uintptr_t>(
+          state.load(std::memory_order_relaxed));
+        if((bits & HANDOFF) != 0) {
+          break;
+        }
+        if((bits & ~HAS_WAITERS) == 0) {
+          result = acquire(mutex, *routine);
+          if(result != EBUSY) {
+            return result;
+          }
+        }
+      }
     }
     return lock(mutex, routine);
   }
@@ -533,7 +584,7 @@ namespace Beam::Details {
       leave(mutex, state);
       return result;
     }
-    state &= HAS_WAITERS;
+    state &= HAS_WAITERS | HANDOFF;
     if(state == 0) {
       leave(mutex, state);
       return 0;
@@ -541,7 +592,23 @@ namespace Beam::Details {
     auto guard = Guard();
     auto& bucket = get_bucket(runtime.m_mutexes, mutex);
     auto bucket_lock = std::unique_lock(bucket.m_mutex);
-    auto routine = notify(bucket, mutex);
+    auto routine = static_cast<Routine*>(nullptr);
+    auto head = get_head(mutex);
+    if(head) {
+      if(head->m_thread == get_thread_id()) {
+        state |= HANDOFF;
+      }
+      if(!head->m_is_notified.load(std::memory_order_relaxed)) {
+        head->m_is_notified.store(true, std::memory_order_release);
+        if(head->m_is_suspended) {
+          if(head->m_routine) {
+            routine = head->m_routine;
+          } else {
+            head->m_notification.notify_one();
+          }
+        }
+      }
+    }
     leave(mutex, state);
     bucket_lock.unlock();
     if(routine) {

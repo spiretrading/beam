@@ -379,10 +379,14 @@ Beam/Config/*/*Tests
 Applications/AdminClient/AdminClient
 Applications/ClientTemplate/ClientTemplate
 Applications/HttpFileServer/HttpFileServer
+Applications/MutexConvoyProfiler/MutexConvoyProfiler
+Applications/MutexProfiler/MutexProfiler
+Applications/NetworkProfiler/NetworkProfiler
 Applications/QueryStressTest/QueryStressTest
 Applications/QueueStressTest/QueueStressTest
 Applications/Scratch/Scratch
 Applications/ServiceLocator/ServiceLocator
+Applications/ServiceProtocolProfiler/ServiceProtocolProfiler
 Applications/ServletTemplate/ServletTemplate
 Applications/UidServer/UidServer
 Applications/WebSocketEchoServer/WebSocketEchoServer

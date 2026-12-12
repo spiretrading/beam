@@ -1,6 +1,7 @@
 #!/bin/bash
 APPLICATION="WebSocketEchoServer"
 PID_FILE="pid.lock"
+LOCK_FILE=".instance.lock"
 trap 'exit 1' HUP INT TERM
 
 wait_for_termination() {
@@ -25,14 +26,40 @@ wait_for_termination() {
   return 1
 }
 
+wait_for_release() {
+  if [[ ! -f "$LOCK_FILE" ]]; then
+    return 0
+  fi
+  local lock_command
+  if [[ "$(uname -s)" == "Linux" ]]; then
+    lock_command=(flock -n)
+  else
+    lock_command=(lockf -s -t 0)
+  fi
+  if ! command -v "${lock_command[0]}" > /dev/null; then
+    return 0
+  fi
+  local deadline=$((SECONDS + 300))
+  while((SECONDS < deadline)); do
+    if (exec 9>> "$LOCK_FILE" && "${lock_command[@]}" 9) 2> /dev/null; then
+      return 0
+    fi
+    sleep 0.5
+  done
+  echo "Error: $APPLICATION has not released $LOCK_FILE." >&2
+  return 1
+}
+
 if [[ ! -f "$PID_FILE" ]]; then
-  exit 0
+  wait_for_release
+  exit
 fi
 pid=$(<"$PID_FILE")
 status=0
 ./check.sh -p "$pid" > /dev/null || status=$?
 if((status == 1)); then
-  exit 0
+  wait_for_release
+  exit
 elif((status != 0)); then
   exit "$status"
 fi
@@ -60,4 +87,4 @@ elif((status != 0)); then
     exit "$status"
   fi
 fi
-exit 0
+wait_for_release

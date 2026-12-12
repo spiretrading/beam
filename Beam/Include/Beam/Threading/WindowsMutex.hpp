@@ -1,6 +1,7 @@
 #ifndef BEAM_WINDOWS_MUTEX_HPP
 #define BEAM_WINDOWS_MUTEX_HPP
 #if defined(_MSC_VER) && defined(_DLL)
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -33,17 +34,25 @@ namespace Beam::Details {
     private:
       static constexpr auto LOCKED = std::uintptr_t(1);
       static constexpr auto HAS_WAITERS = std::uintptr_t(2);
+      static constexpr auto HANDOFF = std::uintptr_t(4);
       static constexpr auto ENTER_SPIN_COUNT = 4096;
+      static constexpr auto ACQUIRE_SPIN_COUNT = 32;
+      static constexpr auto ACQUIRE_SPIN_INTERVAL =
+        std::chrono::nanoseconds(40);
       static constexpr auto LOCK_SPIN_COUNT = 512;
+      static constexpr auto HANDOFF_DELAY = std::chrono::milliseconds(1);
       static constexpr auto RESUME_TIMEOUT = std::chrono::milliseconds(1);
       struct Waiter {
         PSRWLOCK m_mutex;
         Routine* m_routine;
         DWORD m_thread;
         Waiter* m_next;
+        Waiter* m_successor;
+        Waiter* m_tail;
         NativeConditionVariable m_notification;
         std::atomic_bool m_is_notified;
         bool m_is_suspended;
+        std::chrono::steady_clock::time_point m_start;
       };
       struct alignas(64) Bucket {
         NativeMutex m_mutex = NativeMutex();
@@ -137,6 +146,7 @@ namespace Beam::Details {
         std::array<Bucket, 64> m_buckets;
         std::array<ConditionBucket, 64> m_conditions;
         std::array<OnceBucket, 64> m_initializers;
+        int m_pause_count = measure_pause_count();
       };
       struct Timer {
         NativeMutex m_mutex;
@@ -156,6 +166,7 @@ namespace Beam::Details {
           bool m_previous;
       };
       static HMODULE get_runtime();
+      static int measure_pause_count();
       static State& get_state();
       static Timer& get_timer();
       static bool& is_entered();
@@ -170,7 +181,8 @@ namespace Beam::Details {
       static void link(ConditionBucket& bucket, ConditionWaiter& waiter);
       static void append(ConditionBucket& bucket, ConditionWaiter& waiter);
       static void unlink(ConditionBucket& bucket, ConditionWaiter& waiter);
-      static Routine* notify(Bucket& bucket, PSRWLOCK mutex);
+      static Waiter** get_head(Bucket& bucket, PSRWLOCK mutex);
+      static Routine* notify(Waiter* head);
       static bool is_recursive_owner(_Mtx_t mutex, Routine& routine);
       static _Thrd_result acquire(_Mtx_t mutex, Routine& routine);
       static _Thrd_result acquire(
@@ -310,6 +322,24 @@ namespace Beam::Details {
     #endif
   }
 
+  inline int WindowsMutex::measure_pause_count() {
+    static constexpr auto TRIAL_COUNT = 8;
+    static constexpr auto PAUSE_COUNT = 1024;
+    auto duration = std::chrono::steady_clock::duration::max();
+    for(auto i = 0; i != TRIAL_COUNT; ++i) {
+      auto start = std::chrono::steady_clock::now();
+      for(auto j = 0; j != PAUSE_COUNT; ++j) {
+        YieldProcessor();
+      }
+      duration = std::min(duration, std::chrono::steady_clock::now() - start);
+    }
+    duration = std::max(duration, std::chrono::steady_clock::duration(1));
+    auto interval = std::chrono::duration_cast<
+      std::chrono::steady_clock::duration>(ACQUIRE_SPIN_INTERVAL);
+    return std::max(1, static_cast<int>(
+      (2 * PAUSE_COUNT * interval + duration) / (2 * duration)));
+  }
+
   inline WindowsMutex::State& WindowsMutex::get_state() {
     static constinit auto cache = std::atomic<State*>();
     if(auto state = cache.load(std::memory_order_acquire)) {
@@ -375,7 +405,7 @@ namespace Beam::Details {
     auto state = reinterpret_cast<std::uintptr_t>(
       std::atomic_ref(owner->_Critical_section._Unused).load(
         std::memory_order_relaxed));
-    if((state & ~(LOCKED | HAS_WAITERS)) !=
+    if((state & ~(LOCKED | HAS_WAITERS | HANDOFF)) !=
         reinterpret_cast<std::uintptr_t>(&routine)) {
       return nullptr;
     }
@@ -403,7 +433,7 @@ namespace Beam::Details {
 
   inline std::uintptr_t WindowsMutex::enter(_Mtx_t mutex) {
     static_assert(std::atomic_ref<void*>::is_always_lock_free);
-    static_assert(alignof(Routine) > (LOCKED | HAS_WAITERS));
+    static_assert(alignof(Routine) > (LOCKED | HAS_WAITERS | HANDOFF));
     auto state = std::atomic_ref(mutex->_Critical_section._Unused);
     auto value = state.load(std::memory_order_relaxed);
     auto count = 0;
@@ -470,19 +500,23 @@ namespace Beam::Details {
     --bucket.m_count;
   }
 
-  inline Routine* WindowsMutex::notify(Bucket& bucket, PSRWLOCK mutex) {
-    for(auto waiter = bucket.m_waiters; waiter; waiter = waiter->m_next) {
-      if(waiter->m_mutex == mutex) {
-        if(!waiter->m_is_notified.load(std::memory_order_relaxed)) {
-          waiter->m_is_notified.store(true, std::memory_order_release);
-          if(waiter->m_is_suspended) {
-            if(waiter->m_routine) {
-              return waiter->m_routine;
-            }
-            waiter->m_notification.notify_one();
-          }
+  inline WindowsMutex::Waiter** WindowsMutex::get_head(
+      Bucket& bucket, PSRWLOCK mutex) {
+    auto head = &bucket.m_waiters;
+    while(*head && (*head)->m_mutex != mutex) {
+      head = &(*head)->m_next;
+    }
+    return head;
+  }
+
+  inline Routine* WindowsMutex::notify(Waiter* head) {
+    if(head && !head->m_is_notified.load(std::memory_order_relaxed)) {
+      head->m_is_notified.store(true, std::memory_order_release);
+      if(head->m_is_suspended) {
+        if(head->m_routine) {
+          return head->m_routine;
         }
-        break;
+        head->m_notification.notify_one();
       }
     }
     return nullptr;
@@ -496,7 +530,7 @@ namespace Beam::Details {
     auto state = reinterpret_cast<std::uintptr_t>(
       std::atomic_ref(mutex->_Critical_section._Unused).load(
         std::memory_order_relaxed));
-    return (state & ~(LOCKED | HAS_WAITERS)) ==
+    return (state & ~(LOCKED | HAS_WAITERS | HANDOFF)) ==
       reinterpret_cast<std::uintptr_t>(&routine);
   }
 
@@ -505,31 +539,32 @@ namespace Beam::Details {
       ++mutex->_Count;
       return _Thrd_result::_Success;
     }
+    auto state = std::atomic_ref(mutex->_Critical_section._Unused);
     auto owner = reinterpret_cast<std::uintptr_t>(&routine);
-    auto expected = static_cast<void*>(nullptr);
-    if(!std::atomic_ref(mutex->_Critical_section._Unused).
-        compare_exchange_strong(expected,
-          reinterpret_cast<void*>(owner | LOCKED),
-          std::memory_order_acquire, std::memory_order_relaxed)) {
+    auto expected = state.load(std::memory_order_relaxed);
+    auto bits = reinterpret_cast<std::uintptr_t>(expected);
+    if((bits & ~HAS_WAITERS) != 0 || !state.compare_exchange_strong(expected,
+        reinterpret_cast<void*>(owner | bits | LOCKED),
+        std::memory_order_acquire, std::memory_order_relaxed)) {
       return _Thrd_result::_Busy;
     }
     if(!TryAcquireSRWLockExclusive(get_lock(mutex))) {
-      leave(mutex, 0);
+      leave(mutex, bits);
       return _Thrd_result::_Busy;
     }
     mutex->_Thread_id = static_cast<long>(GetCurrentThreadId());
     mutex->_Count = 1;
-    leave(mutex, owner);
+    leave(mutex, owner | bits);
     return _Thrd_result::_Success;
   }
 
   inline _Thrd_result WindowsMutex::acquire(
       _Mtx_t mutex, Routine* routine, std::uintptr_t& state, bool selected) {
-    auto owner = reinterpret_cast<Routine*>(state & ~HAS_WAITERS);
+    auto owner = reinterpret_cast<Routine*>(state & ~(HAS_WAITERS | HANDOFF));
     if(owner && owner != routine) {
       return _Thrd_result::_Busy;
     }
-    if((state & HAS_WAITERS) != 0 && !selected) {
+    if((state & HANDOFF) != 0 && !selected) {
       if(owner != routine || mutex->_Count == 0 ||
           mutex->_Thread_id != static_cast<long>(GetCurrentThreadId())) {
         return _Thrd_result::_Busy;
@@ -538,14 +573,15 @@ namespace Beam::Details {
     auto result = get_state().m_try_lock(mutex);
     if(result == _Thrd_result::_Success) {
       state = reinterpret_cast<std::uintptr_t>(routine) |
-        (state & HAS_WAITERS);
+        (state & (HAS_WAITERS | HANDOFF));
     }
     return result;
   }
 
   inline _Thrd_result WindowsMutex::lock(_Mtx_t mutex, Routine* routine) {
     auto waiter = Waiter(get_lock(mutex), routine, GetCurrentThreadId(),
-      nullptr, NativeConditionVariable(), false, false);
+      nullptr, nullptr, nullptr, NativeConditionVariable(), false, false,
+      std::chrono::steady_clock::time_point());
     auto guard = Guard();
     auto& bucket = get_bucket(get_lock(mutex));
     auto state = enter(mutex);
@@ -555,16 +591,16 @@ namespace Beam::Details {
       leave(mutex, state);
       return result;
     }
-    auto entry = &bucket.m_waiters;
-    auto should_spin = mutex->_Thread_id != static_cast<long>(waiter.m_thread);
-    while(*entry) {
-      if((*entry)->m_mutex == get_lock(mutex) &&
-          (*entry)->m_thread == waiter.m_thread) {
-        should_spin = false;
-      }
-      entry = &(*entry)->m_next;
+    auto head = get_head(bucket, get_lock(mutex));
+    auto should_spin =
+      !*head && mutex->_Thread_id != static_cast<long>(waiter.m_thread);
+    if(*head) {
+      (*head)->m_tail->m_successor = &waiter;
+      (*head)->m_tail = &waiter;
+    } else {
+      waiter.m_tail = &waiter;
+      *head = &waiter;
     }
-    *entry = &waiter;
     state |= HAS_WAITERS;
     while(true) {
       waiter.m_is_notified.store(false, std::memory_order_relaxed);
@@ -608,21 +644,35 @@ namespace Beam::Details {
       bucket_lock.lock();
       result = acquire(mutex, routine, state, true);
       if(result == _Thrd_result::_Busy) {
+        auto now = std::chrono::steady_clock::now();
+        if(waiter.m_start == std::chrono::steady_clock::time_point()) {
+          waiter.m_start = now;
+        } else if(now - waiter.m_start >= HANDOFF_DELAY) {
+          state |= HANDOFF;
+        }
         continue;
       }
-      entry = &bucket.m_waiters;
-      auto has_waiters = false;
-      while(*entry) {
-        if(*entry == &waiter) {
-          *entry = waiter.m_next;
+      head = get_head(bucket, get_lock(mutex));
+      if(*head == &waiter) {
+        if(waiter.m_successor) {
+          waiter.m_successor->m_next = waiter.m_next;
+          waiter.m_successor->m_tail = waiter.m_tail;
+          *head = waiter.m_successor;
         } else {
-          has_waiters |= (*entry)->m_mutex == get_lock(mutex);
-          entry = &(*entry)->m_next;
+          *head = waiter.m_next;
+          state &= ~HAS_WAITERS;
+        }
+      } else {
+        auto previous = *head;
+        while(previous->m_successor != &waiter) {
+          previous = previous->m_successor;
+        }
+        previous->m_successor = waiter.m_successor;
+        if((*head)->m_tail == &waiter) {
+          (*head)->m_tail = previous;
         }
       }
-      if(!has_waiters) {
-        state &= ~HAS_WAITERS;
-      }
+      state &= ~HANDOFF;
       leave(mutex, state);
       return result;
     }
@@ -633,12 +683,32 @@ namespace Beam::Details {
     if(!is_entered()) {
       routine = get_routine();
     }
+    auto& runtime = get_state();
     if(!routine) {
-      return get_state().m_lock(mutex);
+      return runtime.m_lock(mutex);
     }
     auto result = acquire(mutex, *routine);
     if(result != _Thrd_result::_Busy) {
       return result;
+    }
+    if(mutex->_Thread_id != static_cast<long>(GetCurrentThreadId())) {
+      auto state = std::atomic_ref(mutex->_Critical_section._Unused);
+      for(auto i = 0; i != ACQUIRE_SPIN_COUNT; ++i) {
+        for(auto j = 0; j != runtime.m_pause_count; ++j) {
+          YieldProcessor();
+        }
+        auto bits = reinterpret_cast<std::uintptr_t>(
+          state.load(std::memory_order_relaxed));
+        if((bits & HANDOFF) != 0) {
+          break;
+        }
+        if((bits & ~HAS_WAITERS) == 0) {
+          result = acquire(mutex, *routine);
+          if(result != _Thrd_result::_Busy) {
+            return result;
+          }
+        }
+      }
     }
     return lock(mutex, routine);
   }
@@ -663,7 +733,7 @@ namespace Beam::Details {
     mutex->_Thread_id = -1;
     mutex->_Count = 0;
     ReleaseSRWLockExclusive(get_lock(mutex));
-    state &= HAS_WAITERS;
+    state &= HAS_WAITERS | HANDOFF;
     if(state == 0) {
       leave(mutex, state);
       return _Thrd_result::_Success;
@@ -676,7 +746,11 @@ namespace Beam::Details {
     auto guard = Guard();
     auto& bucket = get_bucket(get_lock(mutex));
     auto bucket_lock = std::unique_lock(bucket.m_mutex);
-    auto routine = notify(bucket, get_lock(mutex));
+    auto head = *get_head(bucket, get_lock(mutex));
+    if(head && head->m_thread == GetCurrentThreadId()) {
+      state |= HANDOFF;
+    }
+    auto routine = notify(head);
     leave(mutex, state);
     bucket_lock.unlock();
     if(routine) {
@@ -747,7 +821,7 @@ namespace Beam::Details {
       } else {
         ReleaseSRWLockExclusive(mutex);
       }
-      auto next = notify(mutex_bucket, mutex);
+      auto next = notify(*get_head(mutex_bucket, mutex));
       mutex_lock.unlock();
       if(next) {
         next->resume();

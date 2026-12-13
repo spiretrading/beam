@@ -4,7 +4,7 @@ import { QueueWriter } from '../queues/queue_writer';
 import { Message, MessageType } from './message';
 import { ServiceProtocolClient } from './service_protocol_client';
 
-/** The delay between failed connection attempts, in milliseconds. */
+/** The minimum interval between reconnection attempts, in milliseconds. */
 const RECONNECT_INTERVAL = 1000;
 
 /** Maintains a service connection and dispatches messages across reconnects. */
@@ -32,7 +32,7 @@ export class ServiceProtocolClientHandler {
    * @param serviceUrl - The service's WebSocket endpoint.
    * @param reconnectHandler - Recovers queries on the opened replacement
    * client.
-   * @param reconnectInterval - Milliseconds between failed connection attempts.
+   * @param reconnectInterval - Minimum milliseconds between reconnect attempts.
    */
   constructor(serviceUrl: URL,
     reconnectHandler: (client: ServiceProtocolClient) => void | Promise<void>,
@@ -59,7 +59,7 @@ export class ServiceProtocolClientHandler {
    * Constructs a connection handler with a retry delay.
    * @param builder - Creates a fresh, unopened client.
    * @param reconnectHandler - Recovers queries on a replacement client.
-   * @param reconnectInterval - Milliseconds between failed connection attempts.
+   * @param reconnectInterval - Minimum milliseconds between reconnect attempts.
    */
   constructor(builder: () => ServiceProtocolClient,
     reconnectHandler: (client: ServiceProtocolClient) => void | Promise<void>,
@@ -84,7 +84,6 @@ export class ServiceProtocolClientHandler {
     this._connecting = null;
     this._resolveClient = null;
     this._rejectClient = null;
-    this._hasConnected = false;
     this._isStarted = false;
     this._exception = null;
     this._monitors = new Map();
@@ -170,7 +169,9 @@ export class ServiceProtocolClientHandler {
   }
 
   private async run(): Promise<void> {
+    let reconnecting = false;
     while(!this._exception) {
+      const started = performance.now();
       let client: ServiceProtocolClient = null;
       try {
         client = this._builder();
@@ -187,7 +188,7 @@ export class ServiceProtocolClientHandler {
           return;
         }
         if(error instanceof ConnectError) {
-          await this.wait();
+          await this.wait(this._reconnectInterval);
           continue;
         }
         this.close(error as Error);
@@ -199,7 +200,7 @@ export class ServiceProtocolClientHandler {
       }
       const reading = this.readMessages(client);
       try {
-        if(this._hasConnected) {
+        if(reconnecting) {
           const recovery = Promise.resolve().then(() => {
             if(this._exception) {
               throw this._exception;
@@ -213,7 +214,6 @@ export class ServiceProtocolClientHandler {
         }
         this._client = client;
         this._candidate = null;
-        this._hasConnected = true;
         this._resolveClient?.(client);
         this._connecting = null;
         this._resolveClient = null;
@@ -229,17 +229,24 @@ export class ServiceProtocolClientHandler {
         this._client = null;
         client.close();
       }
+      if(reconnecting && !this._exception) {
+        const elapsed = performance.now() - started;
+        if(elapsed < this._reconnectInterval) {
+          await this.wait(Math.ceil(this._reconnectInterval - elapsed));
+        }
+      }
+      reconnecting = true;
     }
   }
 
-  private wait(): Promise<void> {
+  private wait(delay: number): Promise<void> {
     return new Promise(resolve => {
       this._wake = resolve;
       this._timer = setTimeout(() => {
         this._timer = null;
         this._wake = null;
         resolve();
-      }, this._reconnectInterval);
+      }, delay);
     });
   }
 
@@ -265,7 +272,6 @@ export class ServiceProtocolClientHandler {
   private _connecting: Promise<ServiceProtocolClient>;
   private _resolveClient: (client: ServiceProtocolClient) => void;
   private _rejectClient: (error: Error) => void;
-  private _hasConnected: boolean;
   private _isStarted: boolean;
   private _exception: Error;
   private _monitors: Map<string, {

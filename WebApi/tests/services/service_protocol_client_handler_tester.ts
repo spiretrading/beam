@@ -146,7 +146,7 @@ describe('ServiceProtocolClientHandler', () => {
       new URL('ws://localhost/test'), async client => {
         ++recoveries;
         await client.sendRequest(REQUEST);
-      });
+      }, 0);
     handlers.push(handler);
     const updates = new Queue<Update>();
     handler.monitor(Update, updates);
@@ -180,6 +180,41 @@ describe('ServiceProtocolClientHandler', () => {
         socket.disconnect();
       }
     }
+  });
+
+  it('repeated_disconnects_after_recovery', async context => {
+    context.mock.timers.enable({apis: ['setTimeout', 'Date']});
+    context.mock.method(performance, 'now', () => Date.now());
+    const handler = new ServiceProtocolClientHandler(buildClient,
+      async client => {
+        await client.sendRequest(REQUEST);
+      });
+    handlers.push(handler);
+    const opening = handler.getClient();
+    const first = await TestWebSocket.instances.pop();
+    first.onopen();
+    await opening;
+    first.disconnect();
+    await setImmediate();
+    for(const uptime of [250, 0, 1500, 100]) {
+      const socket = TestWebSocket.instances.tryPop();
+      assert.ok(socket);
+      const connecting = handler.getClient();
+      socket.onopen();
+      socket.respond(await socket.requests.pop(), true);
+      await connecting;
+      context.mock.timers.tick(uptime);
+      socket.disconnect();
+      await setImmediate();
+      if(uptime < 1000) {
+        context.mock.timers.tick(999 - uptime);
+        await setImmediate();
+        assert.equal(TestWebSocket.instances.tryPop(), null);
+        context.mock.timers.tick(1);
+        await setImmediate();
+      }
+    }
+    assert.ok(TestWebSocket.instances.tryPop());
   });
 
   it('retry_connection_errors_and_stop_on_other_errors', async () => {

@@ -51,10 +51,7 @@ export class ServiceProtocolClient {
       this._socket.onclose = () => {
         this.onClose();
       };
-      this._socket.onmessage = (event) => {
-        const buffer = event.data as ArrayBuffer;
-        this.onMessage(new TextDecoder().decode(buffer.slice(4)));
-      };
+      this._socket.onmessage = event => this.onMessage(event.data);
     });
   }
 
@@ -150,8 +147,27 @@ export class ServiceProtocolClient {
     }
   }
 
-  private onMessage(data: string): void {
-    const json = JSON.parse(data);
+  private onMessage(buffer: ArrayBuffer): void {
+    const decoder = new TextDecoder('utf-8', {fatal: true});
+    const view = new DataView(buffer);
+    let offset = 0;
+    do {
+      let json;
+      try {
+        const size = view.getUint32(offset, true);
+        offset += 4;
+        const payload = new Uint8Array(buffer, offset, size);
+        json = JSON.parse(decoder.decode(payload));
+        offset += size;
+      } catch {
+        this.close();
+        return;
+      }
+      this.dispatch(json);
+    } while(this._socket && offset < buffer.byteLength);
+  }
+
+  private dispatch(json: any): void {
     const { __type, __version, ...payload } = json;
     if(__type === HeartbeatMessage.TYPE) {
       return;

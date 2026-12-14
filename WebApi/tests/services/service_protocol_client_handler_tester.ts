@@ -1,8 +1,9 @@
 import * as assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { ConnectError, Message, PipeBrokenError, Queue, ServiceProtocolClient,
-  ServiceProtocolClientHandler } from '../../source';
+import { ConnectError, HeartbeatMessage, Message, PipeBrokenError, Queue,
+  ResponseMessage, ServiceProtocolClient, ServiceProtocolClientHandler } from
+  '../../source';
 
 class TestWebSocket {
   public static instances: Queue<TestWebSocket>;
@@ -32,11 +33,18 @@ class TestWebSocket {
     this.requests.push(JSON.parse(new TextDecoder().decode(buffer.slice(4))));
   }
 
-  public receive(value: any): void {
-    const payload = new TextEncoder().encode(JSON.stringify(value));
-    const buffer = new ArrayBuffer(4 + payload.length);
-    new DataView(buffer).setUint32(0, payload.length, true);
-    new Uint8Array(buffer, 4).set(payload);
+  public receive(...values: any[]): void {
+    const encoder = new TextEncoder();
+    const payloads = values.map(value => encoder.encode(JSON.stringify(value)));
+    const buffer = new ArrayBuffer(
+      payloads.reduce((size, payload) => size + 4 + payload.length, 0));
+    const view = new DataView(buffer);
+    let offset = 0;
+    for(const payload of payloads) {
+      view.setUint32(offset, payload.length, true);
+      new Uint8Array(buffer, offset + 4).set(payload);
+      offset += 4 + payload.length;
+    }
     this.onmessage({data: buffer});
   }
 
@@ -137,6 +145,42 @@ describe('ServiceProtocolClientHandler', () => {
     const response = client.sendRequest(REQUEST);
     socket.respond(await socket.requests.pop(), 42);
     assert.equal(await response, 42);
+  });
+
+  it('batched_response_and_updates', async () => {
+    const client = buildClient();
+    const opening = client.open();
+    const socket = await TestWebSocket.instances.pop();
+    socket.onopen();
+    await opening;
+    const updates = new Queue<Update>();
+    client.monitor(Update, updates);
+    const response = client.sendRequest(REQUEST);
+    const request = await socket.requests.pop();
+    socket.receive(
+      new ResponseMessage('Test', request.request_id, '\u00e9').toJson(),
+      new Update(7).toJson(), new HeartbeatMessage().toJson(),
+      new Update(8).toJson());
+    assert.equal(await response, '\u00e9');
+    assert.equal(updates.tryPop().data.value, 7);
+    assert.equal(updates.tryPop().data.value, 8);
+    assert.equal(updates.tryPop(), null);
+  });
+
+  it('truncated_records', async () => {
+    for(const data of [new Uint8Array([1, 0]),
+        new Uint8Array([3, 0, 0, 0, 123, 125])]) {
+      const client = buildClient();
+      const opening = client.open();
+      const socket = await TestWebSocket.instances.pop();
+      socket.onopen();
+      await opening;
+      const pending = assert.rejects(client.sendRequest(REQUEST),
+        PipeBrokenError);
+      socket.onmessage({data: data.buffer});
+      assert.ok(socket.isClosed);
+      await pending;
+    }
   });
 
   it('reconnect_dispatches_during_recovery_without_replaying_requests',

@@ -125,6 +125,9 @@ namespace Beam::Python {
   /** Exports the SnapshotLimitedQuery class. */
   void export_snapshot_limited_query(pybind11::module& module);
 
+  /** Exports the SqlConnectionOption enum. */
+  void export_sql_connection_option(pybind11::module& module);
+
   /** Exports the Value class. */
   void export_value(pybind11::module& module);
 

@@ -27,6 +27,7 @@
 #include "Beam/Queries/Sequence.hpp"
 #include "Beam/Queries/SnapshotLimit.hpp"
 #include "Beam/Queries/SnapshotLimitedQuery.hpp"
+#include "Beam/Queries/SqlDataStore.hpp"
 #include "Beam/Queries/StandardFunctionExpressions.hpp"
 #include "Beam/Queries/StandardValues.hpp"
 #include "Beam/Queries/TypeCompatibilityException.hpp"
@@ -255,6 +256,7 @@ void Beam::Python::export_queries(pybind11::module& module) {
   export_sequenced_value(module);
   export_snapshot_limit(module);
   export_snapshot_limited_query(module);
+  export_sql_connection_option(module);
   export_value(module);
   export_basic_query<object>(module, "Query");
   export_paged_query<object, object>(module, "PagedQuery");
@@ -366,6 +368,13 @@ void Beam::Python::export_snapshot_limited_query(pybind11::module& module) {
     def("set_snapshot_limit", overload_cast<SnapshotLimit::Type, int>(
       &SnapshotLimitedQuery::set_snapshot_limit));
   export_default_methods(query);
+}
+
+void Beam::Python::export_sql_connection_option(pybind11::module& module) {
+  enum_<SqlConnectionOption>(module, "SqlConnectionOption").
+    value("NONE", SqlConnectionOption::NONE).
+    value("ENSURE", SqlConnectionOption::ENSURE).
+    value("CREATE", SqlConnectionOption::CREATE);
 }
 
 void Beam::Python::export_value(pybind11::module& module) {

@@ -529,7 +529,7 @@ TEST_SUITE("YamlConfig") {
     }
 
     SUBCASE("midnight") {
-      auto node = YAML::Load("2024-01-01 00:00:00");
+      auto node = YAML::Load("' 2024-01-01 00:00:00 '");
       auto value = extract<ptime>(node);
       REQUIRE(value.date().year() == 2024);
       REQUIRE(value.date().month() == 1);
@@ -537,6 +537,11 @@ TEST_SUITE("YamlConfig") {
       REQUIRE(value.time_of_day().hours() == 0);
       REQUIRE(value.time_of_day().minutes() == 0);
       REQUIRE(value.time_of_day().seconds() == 0);
+    }
+
+    SUBCASE("trailing_text") {
+      auto node = YAML::Load("2024-01-01 00:00:00 extra");
+      REQUIRE_THROWS_AS(extract<ptime>(node), AssertionException);
     }
   }
 

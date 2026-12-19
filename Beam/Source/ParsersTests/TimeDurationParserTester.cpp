@@ -12,6 +12,9 @@ TEST_SUITE("TimeDurationParser") {
     auto value = time_duration();
     REQUIRE(time_duration_p.read(source, value));
     REQUIRE(value == hours(1) + minutes(2) + seconds(3) + milliseconds(400));
+    source = to_parser_stream("25:00:00");
+    REQUIRE(time_duration_p.read(source, value));
+    REQUIRE(value == hours(25));
     source = to_parser_stream("a:1:b");
     REQUIRE(!time_duration_p.read(source, value));
   }

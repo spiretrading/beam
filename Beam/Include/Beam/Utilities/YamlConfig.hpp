@@ -524,10 +524,10 @@ namespace Details {
   struct YamlValueExtractor<boost::posix_time::ptime> {
     boost::posix_time::ptime operator ()(const YAML::Node& node) const {
       auto value = boost::posix_time::ptime();
-      auto parser = date_time_parser();
-      auto source = to_parser_stream(node.as<std::string>());
-      BEAM_ASSERT_MESSAGE(parser.read(source, value), "Config error at line " <<
-        (node.Mark().line + 1) << ", column " << (node.Mark().column + 1) <<
+      auto source = to_parser_stream(extract<std::string>(node));
+      BEAM_ASSERT_MESSAGE(date_time_p.read(source, value) && !source.read(),
+        "Config error at line " << (node.Mark().line + 1) <<
+        ", column " << (node.Mark().column + 1) <<
         ":\n\tInvalid date/time specified." << std::endl);
       return value;
     }

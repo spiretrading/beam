@@ -45,6 +45,14 @@ namespace Tests {
       /** Blocks until no task is running or waiting to run. */
       void wait_until_idle();
 
+#if defined(_WIN32) && (defined(BEAM_BUILD_DLL) || defined(BEAM_USE_DLL))
+      /**
+       * Waits for pending tasks and stops the workers. Subsequent tasks run
+       * on the calling thread.
+       */
+      void stop();
+#endif
+
     private:
       friend class Singleton<ThreadPool>;
       friend struct Tests::ThreadPoolTester;
@@ -104,6 +112,7 @@ namespace Tests {
       void queue(std::unique_ptr<BaseTask> task);
       bool add(TaskThread& task_thread);
       bool remove(TaskThread& task_thread);
+      void stop_workers(std::unique_lock<std::mutex>& lock);
   };
 
   /**
@@ -222,16 +231,7 @@ namespace Tests {
 
   inline ThreadPool::~ThreadPool() {
     auto lock = std::unique_lock(m_mutex);
-    m_is_waiting_for_completion = true;
-    m_max_thread_count = 0;
-    while(!m_threads.empty()) {
-      auto task_thread = m_threads.back();
-      task_thread->stop();
-      m_threads.pop_back();
-    }
-    m_threads_finished_condition.wait(lock, [&] {
-      return m_running_threads == 0;
-    });
+    stop_workers(lock);
   }
 
   inline ThreadPool::ThreadPool()
@@ -265,8 +265,27 @@ namespace Tests {
     }
   }
 
+#if defined(_WIN32) && (defined(BEAM_BUILD_DLL) || defined(BEAM_USE_DLL))
+  inline void ThreadPool::stop() {
+    auto lock = std::unique_lock(m_mutex);
+    m_threads_finished_condition.wait(lock, [&] {
+      return m_active_threads == 0 && m_tasks.empty();
+    });
+    stop_workers(lock);
+  }
+#endif
+
   inline void ThreadPool::queue(std::unique_ptr<BaseTask> task) {
+#if defined(_WIN32) && (defined(BEAM_BUILD_DLL) || defined(BEAM_USE_DLL))
+    auto lock = std::unique_lock(m_mutex);
+    if(m_max_thread_count == 0) {
+      lock.unlock();
+      task->run();
+      return;
+    }
+#else
     auto lock = std::lock_guard(m_mutex);
+#endif
     ++m_queued_count;
     auto is_thread_found = false;
     while(!is_thread_found) {
@@ -334,6 +353,19 @@ namespace Tests {
       m_threads_finished_condition.notify_all();
     }
     return true;
+  }
+
+  inline void ThreadPool::stop_workers(std::unique_lock<std::mutex>& lock) {
+    m_is_waiting_for_completion = true;
+    m_max_thread_count = 0;
+    while(!m_threads.empty()) {
+      auto task_thread = m_threads.back();
+      task_thread->stop();
+      m_threads.pop_back();
+    }
+    m_threads_finished_condition.wait(lock, [&] {
+      return m_running_threads == 0;
+    });
   }
 }
 

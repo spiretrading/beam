@@ -89,5 +89,8 @@ void Beam::Python::export_routines(module& module) {
   register_exception<RoutineException>(module, "RoutineException");
   module_::import("atexit").attr("register")(cpp_function([] {
     flush_pending_routines();
+#ifdef _WIN32
+    ThreadPool::get().stop();
+#endif
   }, call_guard<GilRelease>()));
 }

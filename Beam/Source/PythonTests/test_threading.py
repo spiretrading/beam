@@ -1,4 +1,7 @@
 from datetime import timedelta
+import os
+import subprocess
+import sys
 import threading
 import unittest
 import beam
@@ -54,6 +57,30 @@ class TestThreading(unittest.TestCase):
             contender.join(5)
             self.assertFalse(contender.is_alive())
             self.assertEqual(acquired, [False])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows DLL shutdown')
+    def test_park_shutdown(self):
+        for case in ('park', 'flush', 'atexit'):
+            with self.subTest(case=case):
+                script = []
+                if case == 'atexit':
+                    script.extend([
+                        'import atexit',
+                        'atexit.register(lambda: beam.park('
+                        'lambda: print("cleanup", flush=True)))'])
+                script.extend(['import aspen, beam', 'beam.park(lambda: None)'])
+                if case == 'flush':
+                    script.append('beam.flush_pending_routines()')
+                script.append('print("done", flush=True)')
+                result = subprocess.run(
+                    [sys.executable, '-S', '-c', '\n'.join(script)],
+                    cwd=os.path.dirname(beam.__file__), capture_output=True,
+                    text=True, timeout=6)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected = ['done']
+                if case == 'atexit':
+                    expected.append('cleanup')
+                self.assertEqual(result.stdout.splitlines(), expected)
 
     def test_recursive_mutex_context(self):
         mutex = beam.RecursiveMutex()

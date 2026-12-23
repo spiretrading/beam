@@ -107,34 +107,60 @@ TEST_SUITE("SequencedValuePublisher") {
   }
 
   TEST_CASE("begin_recovery_ignore_continue") {
-    auto query = TestQuery();
-    query.set_range(Range::TOTAL);
-    query.set_interruption_policy(InterruptionPolicy::IGNORE_CONTINUE);
+    auto query = make_current_query(1);
     auto publisher = make_publisher(query);
     auto recovery = publisher->m_publisher.begin_recovery();
-    REQUIRE(recovery.get_range().get_start() == Sequence::PRESENT);
+    REQUIRE(recovery.get_range() == Range::REAL_TIME);
+    publisher->m_publisher.end_recovery(1);
+    auto value = SequencedValue(std::string("one"), Sequence(1));
+    publisher->m_publisher.push(value);
+    expect(*publisher->m_queue, value);
+    recovery = publisher->m_publisher.begin_recovery();
+    REQUIRE(recovery.get_range() == Range::REAL_TIME);
+    REQUIRE(recovery.get_snapshot_limit() == query.get_snapshot_limit());
   }
 
   TEST_CASE("begin_recovery_recover_data") {
     auto query = TestQuery();
     query.set_range(Range(Sequence(2), Sequence(10)));
     query.set_interruption_policy(InterruptionPolicy::RECOVER_DATA);
-    auto publisher = make_publisher(query);
-    auto recovery = publisher->m_publisher.begin_recovery();
-    REQUIRE(recovery.get_range().get_start() == query.get_range().get_start());
+    for(auto limit : {SnapshotLimit::from_head(2), SnapshotLimit::from_tail(1),
+        SnapshotLimit::NONE, SnapshotLimit::UNLIMITED}) {
+      query.set_snapshot_limit(limit);
+      auto publisher = make_publisher(query);
+      initialize(*publisher, {});
+      auto recovery = publisher->m_publisher.begin_recovery();
+      REQUIRE(recovery.get_range() == query.get_range());
+      REQUIRE(recovery.get_snapshot_limit() == limit);
+      publisher->m_publisher.end_recovery(1);
+      auto value = SequencedValue(std::string("one"), Sequence(3));
+      publisher->m_publisher.push(value);
+      expect(*publisher->m_queue, value);
+      recovery = publisher->m_publisher.begin_recovery();
+      REQUIRE(recovery.get_range() == Range(Sequence(4), Sequence(10)));
+      REQUIRE(recovery.get_snapshot_limit() == SnapshotLimit::UNLIMITED);
+    }
   }
 
-  TEST_CASE("begin_recovery_recover_data_when_non_first") {
-    auto query = TestQuery();
-    query.set_range(Range::TOTAL);
+  TEST_CASE("recovery_overlap") {
+    auto query = make_current_query(1);
     query.set_interruption_policy(InterruptionPolicy::RECOVER_DATA);
     auto publisher = make_publisher(query);
-    publisher->m_publisher.begin_snapshot();
-    auto value = SequencedValue(std::string("one"), Sequence(10));
-    publisher->m_publisher.push(value);
-    publisher->m_publisher.end_snapshot(2);
+    auto first = SequencedValue(std::string("one"), Sequence(10));
+    initialize(*publisher, {first});
     auto recovery = publisher->m_publisher.begin_recovery();
     REQUIRE(recovery.get_range().get_start() == Sequence(11));
+    auto second = SequencedValue(std::string("two"), Sequence(11));
+    auto third = SequencedValue(std::string("three"), Sequence(12));
+    publisher->m_publisher.push(second);
+    publisher->m_publisher.push(third);
+    auto snapshot = std::vector{second};
+    publisher->m_publisher.push_snapshot(snapshot.begin(), snapshot.end());
+    expect(*publisher->m_queue, second);
+    REQUIRE(!publisher->m_queue->try_pop());
+    publisher->m_publisher.end_recovery(2);
+    expect(*publisher->m_queue, third);
+    REQUIRE(!publisher->m_queue->try_pop());
   }
 
   TEST_CASE("begin_recovery_break_policy") {

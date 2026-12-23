@@ -6,7 +6,8 @@ import { BasicQuery, CallbackQueueWriter, ConstantExpression, DirectoryEntry,
   InterruptionPolicy, makeGreater, Message, ParameterExpression,
   PipeBrokenError, QueryClientPublisher, QueryInterruptedError, QueryResult,
   QueryType, Queue, Range, Sequence, SequencedValue, ServiceProtocolClient,
-  ServiceProtocolClientHandler, ServiceRequest, translate } from '../../source';
+  ServiceProtocolClientHandler, ServiceRequest, SnapshotLimit, translate } from
+  '../../source';
 
 interface PendingRequest {
   query: BasicQuery<DirectoryEntry>;
@@ -304,6 +305,47 @@ describe('QueryClientPublisher', () => {
     assert.equal(client.sent.tryPop(), null);
   });
 
+  it('recovery_with_tail_limit', async () => {
+    const {publisher, handler} = makePublisher();
+    const queue = new Queue<SequencedValue<number>>();
+    const query = BasicQuery.makeCurrentQuery(account);
+    query.interruptionPolicy = InterruptionPolicy.RECOVER_DATA;
+    const history = [new SequencedValue(99, new Sequence(99n)),
+      new SequencedValue(100, new Sequence(100n))];
+    function respond(request: PendingRequest) {
+      const {range, snapshotLimit} = request.query;
+      assert.ok(range.start instanceof Sequence);
+      const start = range.start;
+      const matches = history.filter(value =>
+        value.sequence.compare(start) >= 0);
+      if(snapshotLimit.type === SnapshotLimit.Type.TAIL) {
+        request.resolve(new QueryResult(1,
+          matches.slice(Math.max(0, matches.length - snapshotLimit.size))));
+      } else {
+        request.resolve(new QueryResult(1,
+          matches.slice(0, snapshotLimit.size)));
+      }
+    }
+    publisher.submitSequenced(query, queue);
+    const first = await created.pop();
+    respond(await first.requests.pop());
+    assert.equal((await queue.pop()).sequence.ordinal, 100n);
+    first.close();
+    for(let i = 101; i <= 150; ++i) {
+      history.push(new SequencedValue(i, new Sequence(BigInt(i))));
+    }
+    const second = await created.pop();
+    const recovery = await second.requests.pop();
+    assert.ok(recovery.query.range.equals(
+      new Range(new Sequence(101n), Sequence.LAST)));
+    respond(recovery);
+    await handler.getClient();
+    for(let i = 101n; i <= 150n; ++i) {
+      assert.equal(queue.tryPop()?.sequence.ordinal, i);
+    }
+    assert.equal(queue.tryPop(), null);
+  });
+
   it('recovery_buffers_all_queries_before_sending_requests', async () => {
     const {publisher, handler} = makePublisher();
     const query = BasicQuery.makeCurrentQuery(account);
@@ -323,6 +365,9 @@ describe('QueryClientPublisher', () => {
     const recovering = await second.requests.pop();
     assert.ok(recovering.query.range.equals(
       new Range(new Sequence(6n), Sequence.LAST)));
+    assert.ok(recovering.query.snapshotLimit.equals(SnapshotLimit.UNLIMITED));
+    second.messages.push(new Update(new SequencedValue(
+      new IndexedValue(7, account), new Sequence(7n))));
     second.messages.push(new Update(new SequencedValue(
       new IndexedValue(8, account), new Sequence(8n))));
     await setImmediate();
@@ -334,6 +379,7 @@ describe('QueryClientPublisher', () => {
     const next = await second.requests.pop();
     assert.ok(next.query.range.equals(
       new Range(new Sequence(6n), Sequence.LAST)));
+    assert.ok(next.query.snapshotLimit.equals(SnapshotLimit.UNLIMITED));
     next.resolve(new QueryResult(21, snapshot));
     for(const queue of queues) {
       for(const expected of [6, 7, 8]) {

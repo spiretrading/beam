@@ -113,6 +113,26 @@ describe('SequencedValuePublisher', () => {
     assert.ok(publisher.beginRecovery().equals(original));
   });
 
+  it('recovery_snapshot_limit', () => {
+    for(const limit of [SnapshotLimit.fromHead(2), SnapshotLimit.fromTail(1),
+        SnapshotLimit.NONE, SnapshotLimit.UNLIMITED]) {
+      const query = new BasicQuery('test');
+      query.range = Range.TOTAL;
+      query.snapshotLimit = limit;
+      query.interruptionPolicy = InterruptionPolicy.RECOVER_DATA;
+      const {publisher} = makePublisher(query);
+      publisher.endSnapshot(1);
+      assert.ok(publisher.beginRecovery().equals(query));
+      publisher.endRecovery(2);
+      publisher.push(new SequencedValue(3, new Sequence(3n)));
+      const recovery = publisher.beginRecovery();
+      assert.ok(recovery.range.equals(
+        new Range(new Sequence(4n), Sequence.LAST)));
+      assert.ok(recovery.snapshotLimit.equals(SnapshotLimit.UNLIMITED));
+      assert.ok(query.snapshotLimit.equals(limit));
+    }
+  });
+
   it('recover_data_after_last_accepted_sequence', () => {
     const query = new BasicQuery('test');
     query.range = Range.TOTAL;
@@ -151,7 +171,9 @@ describe('SequencedValuePublisher', () => {
     const previous = new SequencedValue(10, new Sequence(10n));
     publisher.push(previous);
     assert.deepStrictEqual(queue.tryPop(), previous);
-    assert.ok(publisher.beginRecovery().range.equals(Range.REAL_TIME));
+    const recovery = publisher.beginRecovery();
+    assert.ok(recovery.range.equals(Range.REAL_TIME));
+    assert.ok(recovery.snapshotLimit.equals(query.snapshotLimit));
     const next = new SequencedValue(20, new Sequence(20n));
     publisher.push(previous);
     publisher.push(next);

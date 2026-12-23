@@ -5,6 +5,7 @@
 #include "Beam/IO/LocalServerConnection.hpp"
 #include "Beam/IO/SharedBuffer.hpp"
 #include "Beam/Queries/BasicQuery.hpp"
+#include "Beam/Queries/LocalDataStore.hpp"
 #include "Beam/Queries/QueryClientPublisher.hpp"
 #include "Beam/Queries/QueryResult.hpp"
 #include "Beam/Queries/ShuttleQueryTypes.hpp"
@@ -49,6 +50,7 @@ namespace {
     std::atomic_int m_channel_id;
     optional<ServerServiceProtocolClient> m_server_client;
     RoutineHandler m_accept_routine;
+    Queue<bool> m_recovered;
     ServiceProtocolClientHandler<TestServiceProtocolClientBuilder>
       m_client_handler;
     TestQueryClientPublisher m_publisher;
@@ -56,11 +58,7 @@ namespace {
     Fixture()
       : m_channel_id(1),
         m_accept_routine(spawn([&] {
-          m_server_client.emplace(m_server.accept(), init());
-          register_query_types(
-            out(m_server_client->get_slots().get_registry()));
-          register_test_query_services(out(m_server_client->get_slots()));
-          register_test_query_messages(out(m_server_client->get_slots()));
+          accept();
         })),
         m_client_handler(init(
           [&] {
@@ -70,13 +68,23 @@ namespace {
           },
           [] {
             return std::make_unique<TriggerTimer>();
-          })),
+          }), [&] (auto& client) {
+            m_publisher.recover(*client);
+            m_recovered.push(true);
+          }),
         m_publisher(Ref(m_client_handler)) {
       register_query_types(
         out(m_client_handler.get_slots().get_registry()));
       register_test_query_services(out(m_client_handler.get_slots()));
       register_test_query_messages(out(m_client_handler.get_slots()));
       m_accept_routine.wait();
+    }
+
+    void accept() {
+      m_server_client.emplace(m_server.accept(), init());
+      register_query_types(out(m_server_client->get_slots().get_registry()));
+      register_test_query_services(out(m_server_client->get_slots()));
+      register_test_query_messages(out(m_server_client->get_slots()));
     }
   };
 }
@@ -272,6 +280,41 @@ TEST_SUITE("QueryClientPublisher") {
     query.set_range(Range::TOTAL);
     fixture.m_publisher.submit(query, queue);
     REQUIRE(end_queries->pop());
+  }
+
+  TEST_CASE("recovery_with_tail_limit") {
+    auto data = LocalDataStore<TestQuery, TestEntry, TestTranslator>();
+    auto fixture = Fixture();
+    auto query = make_current_query(std::string("IndexA"));
+    query.set_interruption_policy(InterruptionPolicy::RECOVER_DATA);
+    auto timestamp = time_from_string("2024-01-15 10:30:00");
+    auto serve = [&] {
+      QueryService::add_slot(out(fixture.m_server_client->get_slots()),
+        [&] (auto&, const TestQuery& request) {
+          return QueryResult(1, data.load(request));
+        });
+      fixture.m_server_client->spawn_message_handler();
+    };
+    store(data, query.get_index(), 99, timestamp, Beam::Sequence(99));
+    store(data, query.get_index(), 100, timestamp, Beam::Sequence(100));
+    serve();
+    auto queue = std::make_shared<Queue<SequencedTestEntry>>();
+    fixture.m_publisher.submit(query, queue);
+    REQUIRE(queue->pop().get_sequence() == Beam::Sequence(100));
+    flush_pending_routines();
+    fixture.m_server_client->close();
+    for(auto i = 101; i <= 150; ++i) {
+      store(data, query.get_index(), i, timestamp, Beam::Sequence(i));
+    }
+    fixture.accept();
+    serve();
+    fixture.m_recovered.pop();
+    for(auto i = 101; i <= 150; ++i) {
+      auto value = queue->try_pop();
+      REQUIRE(value.has_value());
+      REQUIRE(value->get_sequence() == Beam::Sequence(i));
+    }
+    REQUIRE(!queue->try_pop());
   }
 
   TEST_CASE("close_breaks_all_queues") {

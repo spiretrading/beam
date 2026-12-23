@@ -7,6 +7,7 @@ import { QueryInterruptedError } from './query_interrupted_error';
 import { Range } from './range';
 import { Sequence } from './sequence';
 import { SequencedValue } from './sequenced_value';
+import { SnapshotLimit } from './snapshot_limit';
 
 /**
  * Publishes sequenced query results across snapshots and live updates.
@@ -83,23 +84,20 @@ export class SequencedValuePublisher<I, V> {
    */
   public beginRecovery(): BasicQuery<I> {
     this._id = null;
-    let start: Range.Point;
-    if(this._query.interruptionPolicy === InterruptionPolicy.IGNORE_CONTINUE) {
-      start = Sequence.PRESENT;
-    } else if(this._query.interruptionPolicy ===
-        InterruptionPolicy.RECOVER_DATA) {
-      if(this._nextSequence.equals(Sequence.FIRST)) {
-        start = this._query.range.start;
-      } else {
-        start = this._nextSequence;
-      }
-    } else {
+    const policy = this._query.interruptionPolicy;
+    if(policy !== InterruptionPolicy.RECOVER_DATA &&
+        policy !== InterruptionPolicy.IGNORE_CONTINUE) {
       const error = new QueryInterruptedError();
       this._queue.close(error);
       throw error;
     }
     const query = this._query.clone();
-    query.range = new Range(start, this._query.range.end);
+    if(policy === InterruptionPolicy.IGNORE_CONTINUE) {
+      query.range = new Range(Sequence.PRESENT, query.range.end);
+    } else if(!this._nextSequence.equals(Sequence.FIRST)) {
+      query.range = new Range(this._nextSequence, query.range.end);
+      query.snapshotLimit = SnapshotLimit.UNLIMITED;
+    }
     return query;
   }
 

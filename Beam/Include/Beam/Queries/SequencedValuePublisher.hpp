@@ -13,6 +13,7 @@
 #include "Beam/Queries/Range.hpp"
 #include "Beam/Queries/Sequence.hpp"
 #include "Beam/Queries/SequencedValue.hpp"
+#include "Beam/Queries/SnapshotLimit.hpp"
 #include "Beam/Queues/PipeBrokenException.hpp"
 #include "Beam/Queues/ScopedQueueWriter.hpp"
 
@@ -179,25 +180,20 @@ namespace Beam {
       SequencedValuePublisher<Q, V>::begin_recovery() {
     auto lock = std::lock_guard(m_mutex);
     m_id = -1;
-    if(m_query.get_interruption_policy() == InterruptionPolicy::RECOVER_DATA ||
-        m_query.get_interruption_policy() ==
-          InterruptionPolicy::IGNORE_CONTINUE) {
-      auto start = [&] () -> Range::Point {
-        if(m_query.get_interruption_policy() ==
-            InterruptionPolicy::IGNORE_CONTINUE) {
-          return Sequence::PRESENT;
-        } else if(m_next_sequence == Sequence::FIRST) {
-          return m_query.get_range().get_start();
-        }
-        return m_next_sequence;
-      }();
-      auto recovery_query = m_query;
-      recovery_query.set_range(start, m_query.get_range().get_end());
-      return recovery_query;
-    } else {
+    auto policy = m_query.get_interruption_policy();
+    if(policy != InterruptionPolicy::RECOVER_DATA &&
+        policy != InterruptionPolicy::IGNORE_CONTINUE) {
       m_queue.close(QueryInterruptedException());
       boost::throw_with_location(QueryInterruptedException());
     }
+    auto query = m_query;
+    if(policy == InterruptionPolicy::IGNORE_CONTINUE) {
+      query.set_range(Sequence::PRESENT, m_query.get_range().get_end());
+    } else if(m_next_sequence != Sequence::FIRST) {
+      query.set_range(m_next_sequence, m_query.get_range().get_end());
+      query.set_snapshot_limit(SnapshotLimit::UNLIMITED);
+    }
+    return query;
   }
 
   template<typename Q, typename V>

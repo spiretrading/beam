@@ -15,17 +15,30 @@ using namespace boost;
 using namespace boost::posix_time;
 
 namespace {
-  struct Fixture {
+  template<typename C>
+  struct RejectingServlet : TestServlet<C> {
+    void handle_accept(typename C::ServiceProtocolClient&) {
+      throw ServiceRequestException("Session initialization failed.");
+    }
+  };
+
+  struct MetaRejectingServlet : MetaTestServlet {
+    static constexpr auto SUPPORTS_PARALLELISM = true;
+
+    template<typename C>
+    struct apply {
+      using type = RejectingServlet<C>;
+    };
+  };
+
+  template<typename S>
+  struct AuthenticationFixture {
     using TestServiceLocatorClient =
       ProtocolServiceLocatorClient<TestServiceProtocolClientBuilder>;
     using MetaServlet = MetaAuthenticationServletAdapter<
-      MetaTestServlet, std::unique_ptr<TestServiceLocatorClient>>;
+      S, std::unique_ptr<TestServiceLocatorClient>>;
     using ServiceProtocolServletContainer =
       TestServiceProtocolServletContainer<MetaServlet>;
-    using Servlet = AuthenticationServletAdapter<
-      ServiceProtocolServletContainer,
-      TestServlet<ServiceProtocolServletContainer>,
-      std::unique_ptr<TestServiceLocatorClient>>;
     using ServiceLocatorContainer = TestServiceProtocolServletContainer<
       MetaServiceLocatorServlet<LocalServiceLocatorDataStore*>>;
     LocalServiceLocatorDataStore m_data_store;
@@ -34,7 +47,7 @@ namespace {
     optional<ServiceProtocolServletContainer> m_container;
     optional<TestServiceProtocolClient> m_client_protocol;
 
-    Fixture() {
+    AuthenticationFixture() {
       auto service_locator_server_connection =
         std::make_shared<LocalServerConnection>();
       m_service_locator_container.emplace(
@@ -61,6 +74,8 @@ namespace {
       register_test_services(out(m_client_protocol->get_slots()));
     }
   };
+
+  using Fixture = AuthenticationFixture<MetaTestServlet>;
 }
 
 TEST_SUITE("AuthenticationServletAdapter") {
@@ -73,5 +88,14 @@ TEST_SUITE("AuthenticationServletAdapter") {
     auto authenticator = SessionAuthenticator(Ref(*m_service_locator_client));
     authenticator(*m_client_protocol);
     m_client_protocol->send_request<VoidService>(123);
+  }
+
+  TEST_CASE_FIXTURE(AuthenticationFixture<MetaRejectingServlet>,
+      "session_initialization_failure") {
+    auto authenticator = SessionAuthenticator(Ref(*m_service_locator_client));
+    REQUIRE_THROWS_WITH_AS(authenticator(*m_client_protocol),
+      "Session initialization failed.", ServiceRequestException);
+    REQUIRE_THROWS_WITH_AS(m_client_protocol->send_request<VoidService>(123),
+      "Not logged in.", ServiceRequestException);
   }
 }

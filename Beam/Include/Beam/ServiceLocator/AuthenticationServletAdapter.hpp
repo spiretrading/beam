@@ -153,14 +153,20 @@ namespace Beam {
     try {
       auto account = m_client->authenticate_session(session_id, key);
       session.set_account(account);
-      request.set();
       if constexpr(
           requires { m_servlet->handle_accept(request.get_client()); }) {
-        m_servlet->handle_accept(request.get_client());
+        try {
+          m_servlet->handle_accept(request.get_client());
+        } catch(...) {
+          session.reset_account();
+          throw;
+        }
       }
     } catch(const std::exception& e) {
       request.set_exception(ServiceRequestException(e.what()));
+      return;
     }
+    request.set();
   }
 
   template<typename C, typename S, typename L> requires

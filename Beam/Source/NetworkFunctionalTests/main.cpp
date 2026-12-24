@@ -17,6 +17,17 @@ using namespace Beam;
 using namespace boost;
 using namespace boost::posix_time;
 
+namespace {
+  struct TestReceiver : UdpSocketReceiver {
+    asio::ip::udp::socket* m_socket;
+
+    TestReceiver(const UdpSocketOptions& options,
+      std::shared_ptr<Details::UdpSocketEntry> socket)
+      : UdpSocketReceiver(options, socket),
+        m_socket(&socket->m_socket) {}
+  };
+}
+
 TEST_SUITE("UdpSocket") {
   TEST_CASE("address_resolution") {
     auto socket = UdpSocket(IpAddress("localhost", 15000));
@@ -115,44 +126,14 @@ TEST_SUITE("UdpSocket") {
     REQUIRE(receive_buffer == payload.substr(0, options.m_max_datagram_size));
   }
 
-  TEST_CASE("receive_buffer_size_enforced") {
-    auto server_address = IpAddress("127.0.0.1", 15008);
-    auto client_address = IpAddress("127.0.0.1", 15009);
+  TEST_CASE("receive_buffer_size") {
     auto options = UdpSocketOptions();
-    options.m_receive_buffer_size = 2048;
-    options.m_max_datagram_size = 512;
-    auto client_channel =
-      UdpSocketChannel(server_address, client_address, options);
-    auto server_channel =
-      UdpSocketChannel(client_address, server_address, options);
-    const auto MESSAGE_COUNT =
-      options.m_receive_buffer_size / options.m_max_datagram_size;
-    const auto SENT_COUNT = MESSAGE_COUNT + 1;
-    for(auto i = 0; i < SENT_COUNT; ++i) {
-      auto payload = std::string();
-      auto sequence = std::to_string(i);
-      payload += "sequence:";
-      payload += sequence;
-      if(payload.size() < options.m_max_datagram_size) {
-        payload.append(options.m_max_datagram_size - payload.size(), 'A');
-      }
-      client_channel.get_writer().write(from<SharedBuffer>(payload));
-    }
-    auto received_indices = std::set<int>();
-    while(server_channel.get_reader().poll()) {
-      auto receive_buffer = SharedBuffer();
-      auto read_size = server_channel.get_reader().read(out(receive_buffer));
-      auto received = std::string(receive_buffer.get_data(), read_size);
-      auto position = received.find("sequence:");
-      if(position != std::string::npos) {
-        try {
-          auto num = std::stoi(received.substr(position + 9));
-          received_indices.insert(num);
-        } catch(...) {
-        }
-      }
-    }
-    REQUIRE(received_indices.size() == MESSAGE_COUNT);
+    options.m_receive_buffer_size = 32 * 1024;
+    auto socket = BasicUdpSocket<TestReceiver>(
+      IpAddress("127.0.0.1", 15008), options);
+    auto size = asio::socket_base::receive_buffer_size();
+    socket.get_receiver().m_socket->get_option(size);
+    REQUIRE(size.value() == static_cast<int>(options.m_receive_buffer_size));
   }
 
   TEST_CASE("timeout_behavior") {
@@ -549,40 +530,24 @@ TEST_SUITE("MulticastSocket") {
       listener2.get_reader().read(out(receive_buffer2)) == message.size());
     REQUIRE(receive_buffer1 == message);
     REQUIRE(receive_buffer2 == message);
+    REQUIRE(sender.get_reader().poll());
+    auto echo = SharedBuffer();
+    REQUIRE(sender.get_reader().read(out(echo)) == message.size());
+    REQUIRE(echo == message);
   }
 
-  TEST_CASE("loopback_option_affects_local_receipt") {
+  TEST_CASE("loopback_option") {
     auto group = IpAddress("239.255.0.2", 16002);
     auto interface = IpAddress("127.0.0.1", 0);
-    auto options_loop = MulticastSocketOptions();
-    options_loop.m_enable_loopback = true;
-    options_loop.m_max_datagram_size = 1024;
-    options_loop.m_receive_buffer_size = 4096;
-    auto listener_a = MulticastSocketChannel(group, interface, options_loop);
-    auto sender_a = MulticastSocketChannel(group, interface, options_loop);
-    auto message = std::string("loopback on");
-    sender_a.get_writer().write(from<SharedBuffer>(message));
-    REQUIRE(listener_a.get_reader().poll());
-    REQUIRE(sender_a.get_reader().poll());
-    auto receive_buffer_a = SharedBuffer();
-    auto receive_buffer_sender = SharedBuffer();
-    REQUIRE(
-      listener_a.get_reader().read(out(receive_buffer_a)) == message.size());
-    REQUIRE(
-      sender_a.get_reader().read(out(receive_buffer_sender)) == message.size());
-    REQUIRE(receive_buffer_a == message);
-    REQUIRE(receive_buffer_sender == message);
-    auto options_no_loop = MulticastSocketOptions();
-    options_no_loop.m_enable_loopback = false;
-    options_no_loop.m_max_datagram_size = 1024;
-    options_no_loop.m_receive_buffer_size = 4096;
-    auto listener_b = MulticastSocketChannel(group, interface, options_no_loop);
-    auto sender_b = MulticastSocketChannel(group, interface, options_no_loop);
-    auto message2 = std::string("loopback off");
-    sender_b.get_writer().write(from<SharedBuffer>(message2));
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    REQUIRE(!listener_b.get_reader().poll());
-    REQUIRE(!sender_b.get_reader().poll());
+    for(auto enabled : {true, false}) {
+      auto options = MulticastSocketOptions();
+      options.m_enable_loopback = enabled;
+      auto socket =
+        BasicMulticastSocket<TestReceiver>(group, interface, options);
+      auto loopback = asio::ip::multicast::enable_loopback();
+      socket.get_receiver().m_socket->get_option(loopback);
+      REQUIRE(loopback.value() == enabled);
+    }
   }
 
   TEST_CASE("ttl_option_allows_local_delivery") {

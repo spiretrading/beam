@@ -197,9 +197,8 @@ TEST_SUITE("BufferedUdpSocketReceiver") {
     REQUIRE(fixture.m_socket->m_socket.is_open());
     fixture.send("next");
     fixture.m_context.restart();
-    while(!fixture.m_receiver->poll()) {
-      fixture.m_context.run_one();
-    }
+    REQUIRE(fixture.m_context.run_one() == 1);
+    REQUIRE(fixture.m_receiver->poll());
     auto packet = DatagramPacket<SharedBuffer>();
     REQUIRE(fixture.m_receiver->receive(out(packet)) == 4);
     REQUIRE(packet.get_data() == "next");

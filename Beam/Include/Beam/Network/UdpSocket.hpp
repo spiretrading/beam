@@ -165,12 +165,6 @@ namespace Beam {
       }
       m_address = IpAddress(
         ends.begin()->endpoint().address().to_string(), m_address.get_port());
-      m_socket->m_socket.set_option(
-        boost::asio::ip::udp::socket::reuse_address(true), error_code);
-      if(error_code) {
-        boost::throw_with_location(
-          SocketException(error_code.value(), error_code.message()));
-      }
       if(options.m_ttl >= 0) {
         m_socket->m_socket.set_option(
           boost::asio::ip::unicast::hops(options.m_ttl), error_code);

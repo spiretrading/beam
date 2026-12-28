@@ -7,8 +7,13 @@ existing_pid=""
 
 is_process_running() {
   local pid=$1
-  if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]] ||
-      ! kill -0 "$pid" 2> /dev/null; then
+  if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]]; then
+    return 1
+  fi
+  local unknown=1
+  if [[ "$BEAM_DRY_RUN" == true ]]; then
+    unknown=2
+  elif ! kill -0 "$pid" 2> /dev/null; then
     return 1
   fi
   local state
@@ -18,13 +23,13 @@ is_process_running() {
   fi
   if [[ "$(uname -s)" == "Linux" ]]; then
     local executable
-    executable=$(readlink "/proc/$pid/exe" 2> /dev/null) || return 1
+    executable=$(readlink "/proc/$pid/exe" 2> /dev/null) || return "$unknown"
     local directory
-    directory=$(readlink "/proc/$pid/cwd" 2> /dev/null) || return 1
+    directory=$(readlink "/proc/$pid/cwd" 2> /dev/null) || return "$unknown"
     local target
     target=$(readlink -f "$APPLICATION" 2> /dev/null) || return 2
     [[ "${executable% (deleted)}" == "$target" &&
-      "$directory" == "$(pwd -P)" ]]
+      "$directory" == "$(pwd -P)" ]] || return 1
   else
     if ! command -v lsof > /dev/null; then
       echo "Error: lsof is required to identify $APPLICATION." >&2
@@ -32,7 +37,7 @@ is_process_running() {
     fi
     local files
     if ! files=$(lsof -a -p "$pid" -d cwd,txt -Ffn 2> /dev/null); then
-      kill -0 "$pid" 2> /dev/null || return 1
+      kill -0 "$pid" 2> /dev/null || return "$unknown"
       return 2
     fi
     local descriptor
@@ -53,8 +58,12 @@ is_process_running() {
           ;;
       esac
     done <<< "$files"
-    $has_executable && $has_directory
+    $has_executable && $has_directory || return 1
   fi
+  if [[ "$BEAM_DRY_RUN" == true ]] && ! kill -0 "$pid" 2> /dev/null; then
+    return 2
+  fi
+  return 0
 }
 
 usage() {
@@ -79,7 +88,9 @@ while getopts "afhp:" opt; do
   esac
 done
 if [[ -z "$existing_pid" && -f "$PID_FILE" ]]; then
-  existing_pid=$(<"$PID_FILE")
+  if ! existing_pid=$(<"$PID_FILE") && [[ "$BEAM_DRY_RUN" == true ]]; then
+    exit 2
+  fi
 fi
 if [[ -n "$existing_pid" ]]; then
   status=0

@@ -1,6 +1,10 @@
 import argparse
 import importlib.util
 from pathlib import Path
+import sys
+
+if '--dry-run' in sys.argv:
+  sys.dont_write_bytecode = True
 
 directory = Path(__file__).resolve().parent
 helper_path = directory / 'setup_utils.py'
@@ -20,6 +24,8 @@ def main():
     default=setup_utils.get_ip())
   parser.add_argument('-w', '--world', type=str, help='Global interface.',
     required=False)
+  parser.add_argument('--dry-run', action='store_true',
+    help='Preview the configuration without writing files.')
   args = parser.parse_args()
   variables = {}
   variables['local_interface'] = args.local
@@ -27,6 +33,8 @@ def main():
     variables['local_interface'] if args.world is None else args.world
   with open(directory / 'config.default.yml', encoding='utf-8') as file:
     source = setup_utils.translate(file.read(), variables)
+  if args.dry_run:
+    return setup_utils.preview_config(source)
   with open('config.yml', 'w', encoding='utf-8') as file:
     file.write(source)
 

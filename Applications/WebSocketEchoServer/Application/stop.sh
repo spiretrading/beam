@@ -2,6 +2,15 @@
 APPLICATION="WebSocketEchoServer"
 PID_FILE="pid.lock"
 LOCK_FILE=".instance.lock"
+dry_run=false
+for argument in "$@"; do
+  if [[ "$argument" == "--dry-run" ]]; then
+    dry_run=true
+  fi
+done
+if $dry_run; then
+  echo "[DRY RUN] Stopping $APPLICATION"
+fi
 trap 'exit 1' HUP INT TERM
 
 wait_for_termination() {
@@ -39,6 +48,10 @@ wait_for_release() {
   if ! command -v "${lock_command[0]}" > /dev/null; then
     return 0
   fi
+  if $dry_run; then
+    echo "  Would wait up to 300 seconds if $LOCK_FILE is held"
+    return 0
+  fi
   local deadline=$((SECONDS + 300))
   while((SECONDS < deadline)); do
     if (exec 9>> "$LOCK_FILE" && "${lock_command[@]}" 9) 2> /dev/null; then
@@ -50,18 +63,38 @@ wait_for_release() {
   return 1
 }
 
-if [[ ! -f "$PID_FILE" ]]; then
-  wait_for_release
-  exit
+status=1
+pid=""
+if [[ -f "$PID_FILE" ]]; then
+  pid=$(<"$PID_FILE")
+  status=0
+  ./check.sh -p "$pid" > /dev/null || status=$?
 fi
-pid=$(<"$PID_FILE")
-status=0
-./check.sh -p "$pid" > /dev/null || status=$?
 if((status == 1)); then
+  if $dry_run; then
+    echo "  Status: Not running"
+    if [[ -n "$pid" ]]; then
+      echo "  No matching process for PID $pid"
+    fi
+    if [[ ! -f "$LOCK_FILE" ]]; then
+      echo "No action required."
+    fi
+  fi
   wait_for_release
   exit
 elif((status != 0)); then
   exit "$status"
+fi
+if $dry_run; then
+  echo "  Status: Running (pid $pid)"
+  echo "  Would send SIGTERM to process $pid"
+  echo "  Would wait up to 300 seconds for termination"
+  echo "  If still running after rechecking the process:"
+  echo "    Would send SIGKILL to process $pid"
+  echo "    Would wait up to 300 seconds for termination"
+  echo "    Would record forced termination in the latest server log, if any"
+  wait_for_release
+  exit
 fi
 if ! kill -SIGTERM "$pid" 2> /dev/null; then
   echo "Error: Unable to signal $APPLICATION (pid $pid)." >&2

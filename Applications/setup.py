@@ -2,6 +2,10 @@ import argparse
 import importlib.util
 import os
 from pathlib import Path
+import sys
+
+if '--dry-run' in sys.argv:
+  sys.dont_write_bytecode = True
 
 directory = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('setup_utils',
@@ -22,7 +26,10 @@ def setup_application(application, arg_vars, *args):
   root_path = os.getcwd()
   try:
     os.chdir(os.path.join(application, 'Application'))
-    setup_utils.run_subscript('setup.py', make_sub_args(arg_vars, *args))
+    arguments = make_sub_args(arg_vars, *args)
+    if arg_vars['dry_run']:
+      arguments.append('--dry-run')
+    return setup_utils.run_subscript('setup.py', arguments)
   finally:
     os.chdir(root_path)
 
@@ -32,16 +39,16 @@ def setup_server(server, arg_vars):
 
 
 def setup_server_with_mysql(server, arg_vars):
-  setup_application(server, arg_vars, 'local', 'world', 'address', 'password',
-    'public_key', 'mysql_address', 'mysql_username', 'mysql_password',
-    'mysql_schema')
+  return setup_application(server, arg_vars, 'local', 'world', 'address',
+    'password', 'public_key', 'mysql_address', 'mysql_username',
+    'mysql_password', 'mysql_schema')
 
 
 def setup_service_locator(arg_vars):
   if arg_vars['mysql_password'] is None:
     arg_vars = arg_vars.copy()
     arg_vars['mysql_password'] = arg_vars['password']
-  setup_application('ServiceLocator', arg_vars, 'local', 'world',
+  return setup_application('ServiceLocator', arg_vars, 'local', 'world',
     'private_key', 'mysql_address', 'mysql_username', 'mysql_password',
     'mysql_schema')
 
@@ -69,6 +76,8 @@ def main():
     help='MySQL password.', required=False)
   parser.add_argument('-ms', '--mysql_schema', type=str, help='MySQL schema.',
     required=False)
+  parser.add_argument('--dry-run', action='store_true',
+    help='Preview the configuration without writing files.')
   arg_vars = vars(parser.parse_args())
   arg_vars['public_key'] = str(Path(arg_vars['public_key']).resolve())
   arg_vars['private_key'] = str(Path(arg_vars['private_key']).resolve())
@@ -77,14 +86,22 @@ def main():
     admin_client_arg_vars['address'] = arg_vars['local'] + ':20000'
   admin_client_arg_vars['username'] = 'root'
   admin_client_arg_vars['password'] = ''
-  setup_application('AdminClient', admin_client_arg_vars, 'address', 'username',
-    'password', 'public_key')
-  setup_application('ClientTemplate', arg_vars, 'local')
-  setup_application('HttpFileServer', arg_vars, 'local', 'world')
-  setup_service_locator(arg_vars)
-  setup_application('ServletTemplate', arg_vars, 'local')
-  setup_server_with_mysql('UidServer', arg_vars)
-  setup_application('WebSocketEchoServer', arg_vars, 'local', 'world')
+  overwrites = [
+    setup_application('AdminClient', admin_client_arg_vars, 'address',
+      'username', 'password', 'public_key'),
+    setup_application('ClientTemplate', arg_vars, 'local'),
+    setup_application('HttpFileServer', arg_vars, 'local', 'world'),
+    setup_service_locator(arg_vars),
+    setup_application('ServletTemplate', arg_vars, 'local'),
+    setup_server_with_mysql('UidServer', arg_vars),
+    setup_application('WebSocketEchoServer', arg_vars, 'local', 'world')]
+  if arg_vars['dry_run']:
+    created = overwrites.count(False)
+    overwritten = overwrites.count(True)
+    created_files = 'file' if created == 1 else 'files'
+    overwritten_files = 'file' if overwritten == 1 else 'files'
+    print(f'{created} {created_files} would be created, '
+      f'{overwritten} {overwritten_files} would be overwritten.')
 
 
 if __name__ == '__main__':

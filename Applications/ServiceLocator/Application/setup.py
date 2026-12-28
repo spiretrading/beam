@@ -4,6 +4,10 @@ import json
 import os
 from pathlib import Path
 from string import Template
+import sys
+
+if '--dry-run' in sys.argv:
+  sys.dont_write_bytecode = True
 
 directory = Path(__file__).resolve().parent
 helper_path = directory / 'setup_utils.py'
@@ -35,6 +39,8 @@ def main():
     help='MySQL password.', required=True)
   parser.add_argument('-ms', '--mysql_schema', type=str, help='MySQL schema.',
     default='spire')
+  parser.add_argument('--dry-run', action='store_true',
+    help='Preview the configuration without writing files.')
   args = parser.parse_args()
   variables = {}
   variables['local_interface'] = args.local
@@ -49,11 +55,15 @@ def main():
   variables['mysql_schema'] = args.mysql_schema
   variables['service_locator_private_key'] = args.private_key.read_text(
     encoding='utf-8-sig')
+  if args.dry_run:
+    setup_utils.redact(variables, args.private_key)
   for key in ['mysql_address', 'mysql_username', 'mysql_password',
       'mysql_schema', 'service_locator_private_key']:
     variables[key] = json.dumps(variables[key], ensure_ascii=False)
   with open(directory / 'config.default.yml', encoding='utf-8') as file:
     source = Template(file.read()).substitute(variables)
+  if args.dry_run:
+    return setup_utils.preview_config(source)
   with os.fdopen(os.open('config.yml', os.O_WRONLY | os.O_CREAT, 0o600),
       'w', encoding='utf-8') as file:
     if os.name == 'posix':

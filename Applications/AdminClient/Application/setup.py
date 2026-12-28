@@ -3,6 +3,10 @@ import importlib.util
 import json
 from pathlib import Path
 from string import Template
+import sys
+
+if '--dry-run' in sys.argv:
+  sys.dont_write_bytecode = True
 
 directory = Path(__file__).resolve().parent
 helper_path = directory / 'setup_utils.py'
@@ -26,6 +30,8 @@ def main():
     default='')
   parser.add_argument('--public_key', type=Path,
     help='ServiceLocator public key PEM file.', required=True)
+  parser.add_argument('--dry-run', action='store_true',
+    help='Preview the configuration without writing files.')
   args = parser.parse_args()
   variables = {}
   variables['username'] = args.username
@@ -33,10 +39,14 @@ def main():
   variables['admin_password'] = args.password
   variables['service_locator_public_key'] = args.public_key.read_text(
     encoding='utf-8-sig')
+  if args.dry_run:
+    setup_utils.redact(variables, args.public_key)
   with open(directory / 'config.default.yml', encoding='utf-8') as file:
     source = Template(file.read()).substitute(
       {key: json.dumps(value, ensure_ascii=False)
         for key, value in variables.items()})
+  if args.dry_run:
+    return setup_utils.preview_config(source)
   with open('config.yml', 'w', encoding='utf-8') as file:
     file.write(source)
 

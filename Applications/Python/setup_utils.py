@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import socket
@@ -20,12 +21,33 @@ def run_subscript(path, arguments):
   try:
     spec = importlib.util.spec_from_file_location('subscript', path)
     subscript = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(subscript)
     with patch.object(sys, 'argv', [path] + arguments):
-      subscript.main()
+      spec.loader.exec_module(subscript)
+      return subscript.main()
   finally:
-    shutil.rmtree(os.path.join(os.path.dirname(path), '__pycache__'),
-      ignore_errors=True)
+    if '--dry-run' not in arguments:
+      shutil.rmtree(os.path.join(os.path.dirname(path), '__pycache__'),
+        ignore_errors=True)
+
+
+def redact(variables, key_path):
+  for name, value in variables.items():
+    if name.endswith('_password') and value:
+      variables[name] = '<redacted>'
+    elif name in ('service_locator_public_key', 'service_locator_private_key'):
+      variables[name] = f'<{key_path.name}>'
+
+
+def preview_config(source):
+  path = Path.cwd() / 'config.yml'
+  if path.is_dir():
+    raise SystemExit(f'Error: {path} is a directory.')
+  exists = path.exists()
+  action = 'overwrite' if exists else 'create'
+  print(f'[DRY RUN] Would {action} {path}\n')
+  print(source.rstrip())
+  print()
+  return exists
 
 
 def translate(source, variables):

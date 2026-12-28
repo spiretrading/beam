@@ -35,7 +35,7 @@ fi
 trap 'exit 1' HUP INT TERM
 pid=""
 status=0
-./check.sh > /dev/null || status=$?
+BEAM_DRY_RUN=$dry_run ./check.sh > /dev/null || status=$?
 if((status == 0)); then
   pid=$(<pid.lock)
 elif((status != 1)); then
@@ -71,7 +71,15 @@ fi
 log_name="srv_*.log"
 if [[ -z "$pid" ]]; then
   if $dry_run; then
-    if [[ -e "$LOG_DIR" && ! -d "$LOG_DIR" ]]; then
+    if [[ ! -w . || ! -x . ]]; then
+      echo "Error: Cannot create files in $(pwd -P)." >&2
+      exit 1
+    fi
+    if [[ -e pid.lock && ( ! -f pid.lock || ! -w pid.lock ) ]]; then
+      echo "Error: Cannot write pid.lock." >&2
+      exit 1
+    fi
+    if [[ ! -d "$LOG_DIR" && ( -e "$LOG_DIR" || -L "$LOG_DIR" ) ]]; then
       echo "Error: $LOG_DIR is not a directory." >&2
       exit 1
     elif [[ ! -d "$LOG_DIR" ]]; then
@@ -92,6 +100,10 @@ if [[ -z "$pid" ]]; then
       fi
       archive="$LOG_DIR/${existing_log##*/}"
       if $dry_run; then
+        if [[ -d "$LOG_DIR" && ( ! -w "$LOG_DIR" || ! -x "$LOG_DIR" ) ]]; then
+          echo "Error: Cannot archive $existing_log in $LOG_DIR." >&2
+          exit 1
+        fi
         if [[ -e "$archive" ]]; then
           archive="$archive.<unique suffix>"
         fi

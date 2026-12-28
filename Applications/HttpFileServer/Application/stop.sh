@@ -66,9 +66,11 @@ wait_for_release() {
 status=1
 pid=""
 if [[ -f "$PID_FILE" ]]; then
-  pid=$(<"$PID_FILE")
+  if ! pid=$(<"$PID_FILE") && $dry_run; then
+    exit 2
+  fi
   status=0
-  ./check.sh -p "$pid" > /dev/null || status=$?
+  BEAM_DRY_RUN=$dry_run ./check.sh -p "$pid" > /dev/null || status=$?
 fi
 if((status == 1)); then
   if $dry_run; then

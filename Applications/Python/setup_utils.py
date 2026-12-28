@@ -38,13 +38,22 @@ def redact(variables, key_path):
       variables[name] = f'<{key_path.name}>'
 
 
-def preview_config(source):
+def preview_config(source, mode=None):
   path = Path.cwd() / 'config.yml'
   if path.is_dir():
     raise SystemExit(f'Error: {path} is a directory.')
-  exists = path.exists()
+  target = path.resolve()
+  exists = target.exists()
+  if exists:
+    if not os.access(target, os.W_OK):
+      raise SystemExit(f'Error: Cannot overwrite {path}.')
+  elif not os.access(target.parent, os.W_OK | os.X_OK):
+    raise SystemExit(f'Error: Cannot create {path}.')
   action = 'overwrite' if exists else 'create'
-  print(f'[DRY RUN] Would {action} {path}\n')
+  print(f'[DRY RUN] Would {action} {path}')
+  if mode is not None and os.name == 'posix':
+    print(f'  Would set permissions to {mode:04o}')
+  print()
   print(source.rstrip())
   print()
   return exists

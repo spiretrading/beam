@@ -6,7 +6,7 @@ from pathlib import Path
 from string import Template
 import sys
 
-if '--dry-run' in sys.argv:
+if any(len(arg) > 2 and '--dry-run'.startswith(arg) for arg in sys.argv[1:]):
   sys.dont_write_bytecode = True
 
 directory = Path(__file__).resolve().parent
@@ -62,12 +62,13 @@ def main():
     variables[key] = json.dumps(variables[key], ensure_ascii=False)
   with open(directory / 'config.default.yml', encoding='utf-8') as file:
     source = Template(file.read()).substitute(variables)
+  mode = 0o600
   if args.dry_run:
-    return setup_utils.preview_config(source)
-  with os.fdopen(os.open('config.yml', os.O_WRONLY | os.O_CREAT, 0o600),
+    return setup_utils.preview_config(source, mode)
+  with os.fdopen(os.open('config.yml', os.O_WRONLY | os.O_CREAT, mode),
       'w', encoding='utf-8') as file:
     if os.name == 'posix':
-      os.fchmod(file.fileno(), 0o600)
+      os.fchmod(file.fileno(), mode)
     file.truncate(0)
     file.write(source)
 

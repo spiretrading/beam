@@ -10,22 +10,23 @@ is_process_running() {
   if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]]; then
     return 1
   fi
-  local unknown=1
-  if [[ "$BEAM_DRY_RUN" == true ]]; then
-    unknown=2
-  elif ! kill -0 "$pid" 2> /dev/null; then
-    return 1
-  fi
   local state
-  state=$(ps -p "$pid" -o stat= 2> /dev/null) || return 1
-  if [[ "$state" == *Z* ]]; then
+  if ! state=$(ps -p "$pid" -o stat= 2> /dev/null); then
+    if kill -0 "$pid" 2> /dev/null; then
+      return 2
+    fi
     return 1
   fi
+  [[ "$state" != *Z* ]]
+}
+
+identify_process() {
+  local pid=$1
   if [[ "$(uname -s)" == "Linux" ]]; then
     local executable
-    executable=$(readlink "/proc/$pid/exe" 2> /dev/null) || return "$unknown"
+    executable=$(readlink "/proc/$pid/exe" 2> /dev/null) || return 2
     local directory
-    directory=$(readlink "/proc/$pid/cwd" 2> /dev/null) || return "$unknown"
+    directory=$(readlink "/proc/$pid/cwd" 2> /dev/null) || return 2
     local target
     target=$(readlink -f "$APPLICATION" 2> /dev/null) || return 2
     [[ "${executable% (deleted)}" == "$target" &&
@@ -36,10 +37,7 @@ is_process_running() {
       return 2
     fi
     local files
-    if ! files=$(lsof -a -p "$pid" -d cwd,txt -Ffn 2> /dev/null); then
-      kill -0 "$pid" 2> /dev/null || return "$unknown"
-      return 2
-    fi
+    files=$(lsof -a -p "$pid" -d cwd,txt -Ffn 2> /dev/null) || return 2
     local descriptor
     local field
     local has_executable=false
@@ -60,10 +58,7 @@ is_process_running() {
     done <<< "$files"
     $has_executable && $has_directory || return 1
   fi
-  if [[ "$BEAM_DRY_RUN" == true ]] && ! kill -0 "$pid" 2> /dev/null; then
-    return 2
-  fi
-  return 0
+  kill -0 "$pid" 2> /dev/null || return 2
 }
 
 usage() {
@@ -88,13 +83,18 @@ while getopts "afhp:" opt; do
   esac
 done
 if [[ -z "$existing_pid" && -f "$PID_FILE" ]]; then
-  if ! existing_pid=$(<"$PID_FILE") && [[ "$BEAM_DRY_RUN" == true ]]; then
-    exit 2
-  fi
+  existing_pid=$(<"$PID_FILE") || exit 2
 fi
 if [[ -n "$existing_pid" ]]; then
   status=0
-  is_process_running "$existing_pid" || status=$?
+  if is_process_running "$existing_pid"; then
+    identify_process "$existing_pid" || status=$?
+    if((status == 2)); then
+      is_process_running "$existing_pid" || status=$?
+    fi
+  else
+    status=$?
+  fi
   if((status == 0)); then
     if $SHOW_RUNNING || $FORCE_REPORT; then
       echo "$APPLICATION is running (pid $existing_pid)."

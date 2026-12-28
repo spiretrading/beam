@@ -35,9 +35,9 @@ fi
 trap 'exit 1' HUP INT TERM
 pid=""
 status=0
-BEAM_DRY_RUN=$dry_run ./check.sh > /dev/null || status=$?
+./check.sh > /dev/null || status=$?
 if((status == 0)); then
-  pid=$(<pid.lock)
+  pid=$(<pid.lock) || exit 2
 elif((status != 1)); then
   exit "$status"
 elif $has_lock_conflict; then

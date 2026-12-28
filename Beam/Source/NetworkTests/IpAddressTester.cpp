@@ -4,7 +4,7 @@
 
 using namespace Beam;
 
-TEST_SUITE("IpAddressTester.cpp") {
+TEST_SUITE("IpAddress") {
   TEST_CASE("format") {
     auto address = IpAddress("127.0.0.1", 8080);
     REQUIRE(std::format("{}", address) == "127.0.0.1:8080");
@@ -18,6 +18,21 @@ TEST_SUITE("IpAddressTester.cpp") {
   TEST_CASE("parser") {
     REQUIRE(
       parse<IpAddress>("192.168.0.1:1234") == IpAddress("192.168.0.1", 1234));
+    REQUIRE_THROWS_AS(parse<IpAddress>("localhost"), ParserException);
+  }
+
+  TEST_CASE("address_list") {
+    REQUIRE(parse<std::vector<IpAddress>>("[]").empty());
+    auto addresses =
+      parse<std::vector<IpAddress>>("[localhost:80, 10.0.0.1:9000]");
+    REQUIRE(addresses == std::vector<IpAddress>{
+      IpAddress("localhost", 80), IpAddress("10.0.0.1", 9000)});
+    REQUIRE_THROWS_AS(
+      parse<std::vector<IpAddress>>("[localhost, 10.0.0.1:9000]"),
+      ParserException);
+    REQUIRE_THROWS_AS(
+      parse<std::vector<IpAddress>>("[localhost:80, 10.0.0.1]"),
+      ParserException);
   }
 
   TEST_CASE("round_trip") {

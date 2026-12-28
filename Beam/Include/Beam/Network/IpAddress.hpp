@@ -54,7 +54,8 @@ namespace Beam {
 
   /** Parses an IpAddress. */
   inline auto ip_address_parser() {
-    return convert(+(!(symbol(":"))) >> ':' >> int_p, [] (const auto& source) {
+    auto host = +(any_p - ':' - ',' - ']');
+    return convert(host >> ':' >> int_p, [] (const auto& source) {
       return IpAddress(std::get<0>(source),
         static_cast<unsigned short>(std::get<1>(source)));
     });

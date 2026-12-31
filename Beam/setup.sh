@@ -37,7 +37,7 @@ main() {
     "build_aspen"
   add_repo "viper" \
     "https://www.github.com/spiretrading/viper" \
-    "9030f9b0ccb43544d3874ea879a8a7600e232325" 1 \
+    "c4632147a9b159859c21fe1cbef99fff448b26dd" 1 \
     "build_viper"
   install_dependencies || return 1
   install_repos || return 1

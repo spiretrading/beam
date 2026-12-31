@@ -48,7 +48,7 @@ CALL :AddRepo "aspen" ^
   ":BuildAspen"
 CALL :AddRepo "viper" ^
   "https://www.github.com/spiretrading/viper" ^
-  "9030f9b0ccb43544d3874ea879a8a7600e232325" 1 ^
+  "c4632147a9b159859c21fe1cbef99fff448b26dd" 1 ^
   ":BuildViper"
 SET "PATH=!ROOT!\Strawberry\perl\bin;!PATH!"
 SET "PATH=!ROOT!\Strawberry\perl\site\bin;!PATH!"

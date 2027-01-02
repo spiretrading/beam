@@ -23,8 +23,9 @@ void PythonSequencePublisher::monitor(
 }
 
 void PythonSequencePublisher::with(const std::function<void ()>& f) const {
-  auto release = GilRelease();
+  auto release = optional<GilRelease>(in_place_init);
   m_publisher.with([&] {
+    release.reset();
     auto lock = GilLock();
     f();
   });

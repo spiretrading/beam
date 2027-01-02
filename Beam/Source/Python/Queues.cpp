@@ -88,8 +88,8 @@ void Beam::Python::export_periodic_snapshot_publisher(
 
 void Beam::Python::export_publisher_reactor(pybind11::module& module) {
   module.def("monitor", [] (Publisher<object>& publisher) {
-    return shared_box(publisher_reactor(std::move(publisher)));
-  });
+    return shared_box(publisher_reactor(publisher));
+  }, call_guard<GilRelease>());
 }
 
 void Beam::Python::export_queue_reactor(pybind11::module& module) {

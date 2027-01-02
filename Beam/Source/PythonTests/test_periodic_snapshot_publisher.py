@@ -1,9 +1,49 @@
 from datetime import timedelta
+import threading
 import unittest
 import beam
 
 
+def during_apply(publisher, operation):
+  entered = threading.Event()
+  resume = threading.Event()
+
+  def hold():
+    entered.set()
+    resume.wait()
+
+  thread = threading.Thread(target=publisher.apply, args=(hold,))
+  thread.start()
+  entered.wait()
+  try:
+    resume.set()
+    return operation()
+  finally:
+    thread.join()
+
+
 class TestPeriodicSnapshotPublisher(unittest.TestCase):
+  def test_sequence_during_apply(self):
+    sequence = beam.SequencePublisher()
+    during_apply(sequence, lambda: sequence.push('A'))
+    self.assertEqual(during_apply(sequence, lambda: sequence.snapshot), ['A'])
+    updates = beam.Queue()
+    snapshot = during_apply(
+      sequence, lambda: sequence.snapshot_monitor(updates))
+    self.assertEqual(snapshot, ['A'])
+    self.assertIsNone(updates.try_pop())
+    subscriber = beam.Queue()
+    during_apply(sequence, lambda: sequence.monitor(subscriber))
+    self.assertEqual(subscriber.try_pop(), 'A')
+    sequence.push('B')
+    self.assertEqual(updates.try_pop(), 'B')
+    self.assertEqual(subscriber.try_pop(), 'B')
+
+  def test_reactor_during_apply(self):
+    publisher = beam.PeriodicSnapshotPublisher(lambda: 'A', beam.TriggerTimer())
+    reactor = during_apply(publisher, lambda: beam.monitor(publisher))
+    self.assertIsNotNone(reactor)
+
   def test_snapshot_types(self):
     sequence = beam.SequencePublisher()
     sequence.push('A')

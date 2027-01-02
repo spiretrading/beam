@@ -1,4 +1,5 @@
-from contextvars import ContextVar
+from concurrent.futures import Future, wait
+from contextvars import ContextVar, copy_context
 from datetime import datetime, timedelta
 import threading
 import unittest
@@ -6,21 +7,27 @@ import beam
 
 
 def during_apply(publisher, operation):
-  entered = threading.Event()
-  resume = threading.Event()
+  context = copy_context()
+  started = threading.Event()
+  result = Future()
+
+  def run():
+    started.set()
+    try:
+      result.set_result(operation())
+    except BaseException as error:
+      result.set_exception(error)
 
   def hold():
-    entered.set()
-    resume.wait()
+    threading.Thread(target=context.run, args=(run,), daemon=True).start()
+    if not started.wait(5):
+      raise TimeoutError('Publisher operation did not start.')
+    if wait([result], timeout=0.01).done:
+      result.result()
+      raise AssertionError('Publisher operation completed during apply.')
 
-  thread = threading.Thread(target=publisher.apply, args=(hold,))
-  thread.start()
-  entered.wait()
-  try:
-    resume.set()
-    return operation()
-  finally:
-    thread.join()
+  publisher.apply(hold)
+  return result.result(timeout=5)
 
 
 class TestPeriodicSnapshotPublisher(unittest.TestCase):

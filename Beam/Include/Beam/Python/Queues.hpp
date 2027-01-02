@@ -1,5 +1,6 @@
 #ifndef BEAM_PYTHON_QUEUES_HPP
 #define BEAM_PYTHON_QUEUES_HPP
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <pybind11/pybind11.h>
@@ -179,11 +180,20 @@ namespace Beam::Python {
     if(pybind11::hasattr(module, name.c_str())) {
       return;
     }
-    pybind11::class_<T, std::shared_ptr<T>, QueueWriter<typename T::Target>,
-      Publisher<typename T::Target>>(
-        module, name.c_str(), pybind11::multiple_inheritance()).
-      def(pybind11::init()).
-      def("__len__", &T::get_size);
+    auto binding = pybind11::class_<T, std::shared_ptr<T>,
+      QueueWriter<typename T::Target>, Publisher<typename T::Target>>(
+        module, name.c_str(), pybind11::multiple_inheritance());
+    binding.def(pybind11::init()).
+      def("__len__", &T::get_size, pybind11::call_guard<GilRelease>());
+    if constexpr(std::is_same_v<typename T::Target, pybind11::object>) {
+      binding.def("push", [] (T& self, const pybind11::object& value) {
+        auto release = std::optional<GilRelease>(std::in_place);
+        self.with([&] {
+          release.reset();
+          self.push(value);
+        });
+      });
+    }
   }
 
   /**

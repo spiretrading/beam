@@ -1,4 +1,5 @@
 #include "Beam/Python/PythonSequencePublisher.hpp"
+#include <optional>
 #include "Beam/Python/GilLock.hpp"
 #include "Beam/Python/GilRelease.hpp"
 
@@ -23,7 +24,7 @@ void PythonSequencePublisher::monitor(
 }
 
 void PythonSequencePublisher::with(const std::function<void ()>& f) const {
-  auto release = optional<GilRelease>(in_place_init);
+  auto release = std::optional<GilRelease>(std::in_place);
   m_publisher.with([&] {
     release.reset();
     auto lock = GilLock();

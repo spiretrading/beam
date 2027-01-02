@@ -31,6 +31,18 @@ def during_apply(publisher, operation):
 
 
 class TestPeriodicSnapshotPublisher(unittest.TestCase):
+  def test_queue_writer_publisher_during_apply(self):
+    source = beam.QueueWriterPublisher()
+    sequence = beam.SequencePublisher()
+    queue = beam.Queue()
+    source.monitor(sequence)
+    source.monitor(queue)
+    self.assertEqual(during_apply(source, lambda: len(source)), 2)
+    value = object()
+    during_apply(source, lambda: source.push(value))
+    self.assertIs(sequence.snapshot[0], value)
+    self.assertIs(queue.try_pop(), value)
+
   def test_sequence_during_apply(self):
     sequence = beam.SequencePublisher()
     during_apply(sequence, lambda: sequence.push('A'))

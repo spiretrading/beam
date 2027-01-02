@@ -3,6 +3,7 @@ from contextvars import ContextVar, copy_context
 from datetime import datetime, timedelta
 import threading
 import unittest
+import weakref
 import beam
 
 
@@ -117,6 +118,19 @@ class TestPeriodicSnapshotPublisher(unittest.TestCase):
     del publisher
     with self.assertRaises(beam.PipeBrokenException):
       updates.push('closed')
+
+  def test_unread_snapshot_lifetime(self):
+    class Value:
+      pass
+
+    publisher = beam.PeriodicSnapshotPublisher(Value, beam.TriggerTimer())
+    queue = beam.Queue()
+    publisher.monitor(queue)
+    snapshot = weakref.ref(publisher.snapshot)
+    del publisher
+    self.assertIsNotNone(snapshot())
+    del queue
+    self.assertIsNone(snapshot())
 
   def test_non_comparable_snapshot(self):
     class Unsupported:

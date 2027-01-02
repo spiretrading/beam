@@ -1,8 +1,10 @@
 #include <memory>
 #include <stdexcept>
 #include <doctest/doctest.h>
+#include "Beam/Queues/CallbackQueueWriter.hpp"
 #include "Beam/Queues/PeriodicSnapshotPublisher.hpp"
 #include "Beam/Queues/Queue.hpp"
+#include "Beam/Routines/Async.hpp"
 #include "Beam/Routines/RoutineHandler.hpp"
 #include "Beam/TimeService/TriggerTimer.hpp"
 
@@ -38,6 +40,80 @@ TEST_SUITE("PeriodicSnapshotPublisher") {
     REQUIRE(events->try_pop().value() == Timer::Result::CANCELED);
     REQUIRE(queue->is_broken());
     REQUIRE(subscriber->is_broken());
+  }
+
+  TEST_CASE("destruction_during_reload") {
+    auto timer = TriggerTimer();
+    auto events = std::make_shared<Queue<Timer::Result>>();
+    timer.get_publisher().monitor(events);
+    auto queue = std::make_shared<Queue<int>>();
+    auto publisher = std::unique_ptr<SnapshotPublisher<int, int>>();
+    auto load = [&] {
+      if(publisher) {
+        publisher.reset();
+        return 2;
+      }
+      return 1;
+    };
+    publisher = std::make_unique<PeriodicSnapshotPublisher<
+      decltype(load), TriggerTimer*>>(load, &timer);
+    publisher->monitor(queue);
+    REQUIRE(queue->try_pop().value() == 1);
+    timer.trigger();
+    flush_pending_routines();
+    REQUIRE(!publisher);
+    REQUIRE(queue->is_broken());
+    timer.cancel();
+    REQUIRE(events->try_pop().value() == Timer::Result::EXPIRED);
+    REQUIRE(!events->try_pop());
+  }
+
+  TEST_CASE("destruction_during_notification") {
+    auto timer = TriggerTimer();
+    auto load = [count = 0] () mutable {
+      return ++count;
+    };
+    auto publisher = std::make_unique<PeriodicSnapshotPublisher<
+      decltype(load), TriggerTimer*>>(load, &timer);
+    publisher->monitor(callback<int>([&] (auto value) {
+      if(value == 2) {
+        publisher.reset();
+      }
+    }));
+    auto queue = std::make_shared<Queue<int>>();
+    publisher->monitor(queue);
+    REQUIRE(queue->try_pop().value() == 1);
+    timer.trigger();
+    flush_pending_routines();
+    REQUIRE(!publisher);
+    REQUIRE(queue->try_pop().value() == 2);
+    REQUIRE(queue->is_broken());
+  }
+
+  TEST_CASE("destruction_during_initial_notification") {
+    auto timer = TriggerTimer();
+    auto ready = Async<void>();
+    auto release = Async<void>();
+    auto load = [&, count = 0] () mutable {
+      if(++count == 2) {
+        ready.get_eval().set();
+        release.get();
+      }
+      return count;
+    };
+    auto publisher = std::make_unique<PeriodicSnapshotPublisher<
+      decltype(load), TriggerTimer*>>(load, &timer);
+    auto queue = std::make_shared<Queue<int>>();
+    publisher->monitor(queue);
+    publisher->monitor(callback<int>([&] (auto) {
+      timer.trigger();
+      ready.get();
+      publisher.reset();
+      release.get_eval().set();
+    }));
+    REQUIRE(!publisher);
+    REQUIRE(queue->try_pop().value() == 1);
+    REQUIRE(queue->is_broken());
   }
 
   TEST_CASE("non_comparable_snapshot") {

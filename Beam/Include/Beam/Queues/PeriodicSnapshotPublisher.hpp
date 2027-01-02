@@ -1,11 +1,13 @@
 #ifndef BEAM_PERIODIC_SNAPSHOT_PUBLISHER_HPP
 #define BEAM_PERIODIC_SNAPSHOT_PUBLISHER_HPP
+#include <atomic>
 #include <concepts>
 #include <functional>
+#include <memory>
 #include <type_traits>
-#include "Beam/IO/OpenState.hpp"
-#include "Beam/Queues/RoutineTaskQueue.hpp"
 #include "Beam/Queues/StatePublisher.hpp"
+#include "Beam/Queues/TaskQueue.hpp"
+#include "Beam/Routines/RoutineHandler.hpp"
 #include "Beam/TimeService/Timer.hpp"
 #include "Beam/Utilities/ReportException.hpp"
 
@@ -57,15 +59,27 @@ namespace Beam {
       using SnapshotPublisher<Type, Snapshot>::with;
 
     private:
-      Loader m_loader;
-      local_ptr_t<R> m_timer;
-      StatePublisher<Type> m_publisher;
-      RoutineTaskQueue m_tasks;
-      OpenState m_open_state;
+      struct State {
+        Loader m_loader;
+        local_ptr_t<R> m_timer;
+        StatePublisher<Type> m_publisher;
+        TaskQueue m_tasks;
+        std::atomic_bool m_running;
 
+        template<Initializes<R> RF>
+        State(Loader loader, RF&& timer);
+        ~State();
+
+        void reload();
+        void on_timer(Beam::Timer::Result result);
+      };
+      std::shared_ptr<State> m_state;
+      std::shared_ptr<RoutineHandler> m_routine;
+
+      PeriodicSnapshotPublisher(const PeriodicSnapshotPublisher&) = delete;
+      PeriodicSnapshotPublisher& operator =(
+        const PeriodicSnapshotPublisher&) = delete;
       void close();
-      void reload();
-      void on_timer(Beam::Timer::Result result);
   };
 
   template<typename L, typename R>
@@ -77,13 +91,17 @@ namespace Beam {
   template<Initializes<R> RF>
   PeriodicSnapshotPublisher<L, R>::PeriodicSnapshotPublisher(
       Loader loader, RF&& timer)
-      : m_loader(std::move(loader)),
-        m_timer(std::forward<RF>(timer)),
-        m_publisher(std::invoke(m_loader)) {
+      : m_state(std::make_shared<State>(
+          std::move(loader), std::forward<RF>(timer))),
+        m_routine(std::make_shared<RoutineHandler>()) {
+    *m_routine = spawn([state = m_state] {
+      loop(&state->m_tasks);
+    });
     try {
-      m_timer->get_publisher().monitor(m_tasks.get_slot<Beam::Timer::Result>(
-        std::bind_front(&PeriodicSnapshotPublisher::on_timer, this)));
-      m_timer->start();
+      m_state->m_timer->get_publisher().monitor(
+        m_state->m_tasks.template get_slot<Beam::Timer::Result>(
+          std::bind_front(&State::on_timer, m_state.get())));
+      m_state->m_timer->start();
     } catch(const std::exception&) {
       close();
       throw;
@@ -100,7 +118,9 @@ namespace Beam {
     std::invocable<L&> && IsTimer<dereference_t<R>>
   void PeriodicSnapshotPublisher<L, R>::with(
       const std::function<void (boost::optional<const Snapshot&>)>& f) const {
-    m_publisher.with(f);
+    auto state = m_state;
+    auto routine = m_routine;
+    state->m_publisher.with(f);
   }
 
   template<typename L, typename R> requires
@@ -108,55 +128,68 @@ namespace Beam {
   void PeriodicSnapshotPublisher<L, R>::monitor(
       ScopedQueueWriter<Type> monitor,
       Out<boost::optional<Snapshot>> snapshot) const {
-    m_publisher.monitor(std::move(monitor), out(snapshot));
+    auto state = m_state;
+    auto routine = m_routine;
+    state->m_publisher.monitor(std::move(monitor), out(snapshot));
   }
 
   template<typename L, typename R> requires
     std::invocable<L&> && IsTimer<dereference_t<R>>
   void PeriodicSnapshotPublisher<L, R>::with(
       const std::function<void ()>& f) const {
-    m_publisher.with(f);
+    auto state = m_state;
+    auto routine = m_routine;
+    state->m_publisher.with(f);
   }
 
   template<typename L, typename R> requires
     std::invocable<L&> && IsTimer<dereference_t<R>>
   void PeriodicSnapshotPublisher<L, R>::monitor(
       ScopedQueueWriter<Type> monitor) const {
-    m_publisher.monitor(std::move(monitor));
+    auto state = m_state;
+    auto routine = m_routine;
+    state->m_publisher.monitor(std::move(monitor));
   }
 
   template<typename L, typename R> requires
     std::invocable<L&> && IsTimer<dereference_t<R>>
-  void PeriodicSnapshotPublisher<L, R>::close() {
-    if(m_open_state.set_closing()) {
-      return;
-    }
-    m_tasks.close();
-    m_tasks.wait();
-    m_timer->cancel();
+  template<Initializes<R> RF>
+  PeriodicSnapshotPublisher<L, R>::State::State(Loader loader, RF&& timer)
+    : m_loader(std::move(loader)),
+      m_timer(std::forward<RF>(timer)),
+      m_publisher(std::invoke(m_loader)),
+      m_running(true) {}
+
+  template<typename L, typename R> requires
+    std::invocable<L&> && IsTimer<dereference_t<R>>
+  PeriodicSnapshotPublisher<L, R>::State::~State() {
     m_publisher.close();
-    m_open_state.close();
   }
 
   template<typename L, typename R> requires
     std::invocable<L&> && IsTimer<dereference_t<R>>
-  void PeriodicSnapshotPublisher<L, R>::reload() {
+  void PeriodicSnapshotPublisher<L, R>::State::reload() {
     auto value = std::invoke(m_loader);
-    if constexpr(std::equality_comparable<Type>) {
-      auto unchanged = m_publisher.with([&] (auto snapshot) {
-        return snapshot && *snapshot == value;
-      });
-      if(unchanged) {
+    m_publisher.with([&] (auto snapshot) {
+      if(!m_running) {
         return;
       }
-    }
-    m_publisher.push(std::move(value));
+      if constexpr(std::equality_comparable<Type>) {
+        if(snapshot && *snapshot == value) {
+          return;
+        }
+      }
+      if(m_running) {
+        m_publisher.push(std::move(value));
+      }
+    });
   }
 
   template<typename L, typename R> requires
     std::invocable<L&> && IsTimer<dereference_t<R>>
-  void PeriodicSnapshotPublisher<L, R>::on_timer(Beam::Timer::Result result) {
-    if(result == Beam::Timer::Result::CANCELED || !m_open_state.is_open()) {
+  void PeriodicSnapshotPublisher<L, R>::State::on_timer(
+      Beam::Timer::Result result) {
+    if(result == Beam::Timer::Result::CANCELED || !m_running) {
       return;
     }
     if(result == Beam::Timer::Result::EXPIRED) {
@@ -166,7 +199,24 @@ namespace Beam {
         BEAM_LOG_CURRENT_EXCEPTION("Failed to reload snapshot.");
       }
     }
-    m_timer->start();
+    m_publisher.with([&] {
+      if(m_running) {
+        m_timer->start();
+      }
+    });
+  }
+
+  template<typename L, typename R> requires
+    std::invocable<L&> && IsTimer<dereference_t<R>>
+  void PeriodicSnapshotPublisher<L, R>::close() {
+    m_state->m_publisher.with([&] {
+      m_state->m_running = false;
+    });
+    m_state->m_tasks.close();
+    if(get_current_routine().get_id() == m_routine->get_id()) {
+      m_routine->detach();
+    }
+    m_state->m_timer->cancel();
   }
 }
 

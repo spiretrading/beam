@@ -5,6 +5,7 @@
 using namespace Beam;
 using namespace Beam::Python;
 using namespace boost;
+using namespace pybind11;
 
 PythonPeriodicSnapshotPublisher::PythonPeriodicSnapshotPublisher(
   PythonFunction<SharedObject ()> loader, Timer timer)
@@ -16,7 +17,7 @@ void PythonPeriodicSnapshotPublisher::with(
     if(snapshot) {
       f(snapshot->m_value);
     } else {
-      f(none);
+      f(boost::none);
     }
   });
 }
@@ -28,7 +29,7 @@ void PythonPeriodicSnapshotPublisher::monitor(
   if(value) {
     *snapshot = std::move(value->m_value);
   } else {
-    *snapshot = none;
+    *snapshot = boost::none;
   }
 }
 
@@ -45,7 +46,16 @@ void PythonPeriodicSnapshotPublisher::monitor(
 bool PythonPeriodicSnapshotPublisher::Value::operator ==(
     const Value& other) const {
   auto lock = GilLock();
-  return m_value->equal(*other.m_value);
+  auto comparison = reinterpret_steal<object>(
+    PyObject_RichCompare(m_value->ptr(), other.m_value->ptr(), Py_EQ));
+  if(comparison) {
+    auto result = PyObject_IsTrue(comparison.ptr());
+    if(result >= 0) {
+      return result != 0;
+    }
+  }
+  PyErr_Clear();
+  return false;
 }
 
 PythonPeriodicSnapshotPublisher::Value

@@ -1,5 +1,6 @@
 #include <memory>
 #include <stdexcept>
+#include <vector>
 #include <doctest/doctest.h>
 #include "Beam/Queues/CallbackQueueWriter.hpp"
 #include "Beam/Queues/PeriodicSnapshotPublisher.hpp"
@@ -131,6 +132,21 @@ TEST_SUITE("PeriodicSnapshotPublisher") {
     timer->trigger();
     flush_pending_routines();
     REQUIRE(queue->try_pop().value().m_value == 3);
+  }
+
+  TEST_CASE("non_comparable_elements") {
+    struct Value {};
+    using Snapshot = std::vector<std::vector<Value>>;
+    auto timer = TriggerTimer();
+    auto publisher = PeriodicSnapshotPublisher([] {
+      return Snapshot{{Value()}};
+    }, &timer);
+    auto queue = std::make_shared<Queue<Snapshot>>();
+    publisher.monitor(queue);
+    REQUIRE(queue->try_pop().value().size() == 1);
+    timer.trigger();
+    flush_pending_routines();
+    REQUIRE(queue->try_pop().value().size() == 1);
   }
 
   TEST_CASE("initial_load_failure") {

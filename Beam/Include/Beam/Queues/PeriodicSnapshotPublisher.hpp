@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <type_traits>
+#include <vector>
 #include "Beam/Queues/StatePublisher.hpp"
 #include "Beam/Queues/TaskQueue.hpp"
 #include "Beam/Routines/RoutineHandler.hpp"
@@ -59,6 +60,10 @@ namespace Beam {
       using SnapshotPublisher<Type, Snapshot>::with;
 
     private:
+      template<typename T>
+      struct is_comparable : std::bool_constant<std::equality_comparable<T>> {};
+      template<typename T, typename A>
+      struct is_comparable<std::vector<T, A>> : is_comparable<T> {};
       struct State {
         Loader m_loader;
         local_ptr_t<R> m_timer;
@@ -174,7 +179,7 @@ namespace Beam {
       if(!m_running) {
         return;
       }
-      if constexpr(std::equality_comparable<Type>) {
+      if constexpr(is_comparable<Type>::value) {
         if(snapshot && *snapshot == value) {
           return;
         }

@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 import threading
 import unittest
 import beam
@@ -86,6 +86,33 @@ class TestPeriodicSnapshotPublisher(unittest.TestCase):
     del publisher
     with self.assertRaises(beam.PipeBrokenException):
       updates.push('closed')
+
+  def test_non_comparable_snapshot(self):
+    class Unsupported:
+      __eq__ = None
+
+    class Ambiguous:
+      def __eq__(self, other):
+        return self
+
+      def __bool__(self):
+        raise ValueError('Ambiguous truth value.')
+
+    environment = beam.tests.TimeServiceTestEnvironment(datetime(2026, 1, 1))
+    interval = timedelta(hours=1)
+    first = Unsupported()
+    values = [first, first, Ambiguous(), Ambiguous()]
+    publisher = beam.PeriodicSnapshotPublisher(
+      iter(values).__next__, beam.tests.TestTimer(interval, environment))
+    try:
+      updates = beam.Queue()
+      self.assertIs(publisher.snapshot_monitor(updates), first)
+      for value in values[1:]:
+        environment.advance(interval)
+        self.assertIs(updates.try_pop(), value)
+        self.assertIs(publisher.snapshot, value)
+    finally:
+      del publisher
 
   def test_initial_load_failure(self):
     def load():

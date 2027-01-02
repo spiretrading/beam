@@ -1,5 +1,7 @@
 #include "Beam/Python/PythonPeriodicSnapshotPublisher.hpp"
+#include <utility>
 #include "Beam/Python/GilLock.hpp"
+#include "Beam/Python/GilRelease.hpp"
 #include "Beam/Queues/CallbackQueueWriter.hpp"
 
 using namespace Beam;
@@ -8,8 +10,13 @@ using namespace boost;
 using namespace pybind11;
 
 PythonPeriodicSnapshotPublisher::PythonPeriodicSnapshotPublisher(
-  PythonFunction<SharedObject ()> loader, Timer timer)
-  : m_publisher(Loader(std::move(loader)), std::move(timer)) {}
+  PythonFunction<SharedObject ()> loader, std::shared_ptr<Timer> timer)
+  : m_publisher([&] {
+      auto initial = loader();
+      auto release = GilRelease();
+      return PeriodicSnapshotPublisher(
+        Loader(std::move(loader), std::move(initial)), std::move(timer));
+    }()) {}
 
 void PythonPeriodicSnapshotPublisher::with(
     const std::function<void (optional<const Snapshot&>)>& f) const {
@@ -59,7 +66,10 @@ bool PythonPeriodicSnapshotPublisher::Value::operator ==(
 }
 
 PythonPeriodicSnapshotPublisher::Value
-    PythonPeriodicSnapshotPublisher::Loader::operator ()() const {
+    PythonPeriodicSnapshotPublisher::Loader::operator ()() {
+  if(m_initial) {
+    return Value(*std::exchange(m_initial, std::nullopt));
+  }
   return Value(m_load());
 }
 

@@ -1,3 +1,4 @@
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 import threading
 import unittest
@@ -43,6 +44,17 @@ class TestPeriodicSnapshotPublisher(unittest.TestCase):
     publisher = beam.PeriodicSnapshotPublisher(lambda: 'A', beam.TriggerTimer())
     reactor = during_apply(publisher, lambda: beam.monitor(publisher))
     self.assertIsNotNone(reactor)
+
+  def test_subscription_during_apply(self):
+    timer = beam.TriggerTimer()
+    value = ContextVar('value')
+    token = value.set('A')
+    try:
+      publisher = during_apply(timer.get_publisher(),
+        lambda: beam.PeriodicSnapshotPublisher(value.get, timer))
+      self.assertEqual(publisher.snapshot, 'A')
+    finally:
+      value.reset(token)
 
   def test_snapshot_types(self):
     sequence = beam.SequencePublisher()

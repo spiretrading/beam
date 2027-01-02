@@ -1,5 +1,7 @@
 #ifndef BEAM_PYTHON_PERIODIC_SNAPSHOT_PUBLISHER_HPP
 #define BEAM_PYTHON_PERIODIC_SNAPSHOT_PUBLISHER_HPP
+#include <memory>
+#include <optional>
 #include <pybind11/pybind11.h>
 #include "Beam/Python/PythonFunction.hpp"
 #include "Beam/Queues/PeriodicSnapshotPublisher.hpp"
@@ -17,7 +19,7 @@ namespace Beam::Python {
        * @param timer The timer that schedules each reload.
        */
       PythonPeriodicSnapshotPublisher(
-        PythonFunction<SharedObject ()> loader, Timer timer);
+        PythonFunction<SharedObject ()> loader, std::shared_ptr<Timer> timer);
 
       void with(const std::function<void (boost::optional<const Snapshot&>)>& f)
         const override;
@@ -35,10 +37,11 @@ namespace Beam::Python {
       };
       struct Loader {
         PythonFunction<SharedObject ()> m_load;
+        std::optional<SharedObject> m_initial;
 
-        Value operator ()() const;
+        Value operator ()();
       };
-      PeriodicSnapshotPublisher<Loader, Timer> m_publisher;
+      PeriodicSnapshotPublisher<Loader, std::shared_ptr<Timer>> m_publisher;
 
       static ScopedQueueWriter<Value> make_monitor(
         ScopedQueueWriter<Type> queue);

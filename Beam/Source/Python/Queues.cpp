@@ -82,8 +82,8 @@ void Beam::Python::export_periodic_snapshot_publisher(
       SnapshotPublisher<object, SharedObject>>(
         module, "PeriodicSnapshotPublisher").
     def(pybind11::init(&make_python_shared<Publisher,
-      const PythonFunction<SharedObject ()>&, const Timer&>),
-      arg("loader"), arg("timer"), keep_alive<1, 3>());
+      const PythonFunction<SharedObject ()>&, const std::shared_ptr<Timer>&>),
+      arg("loader"), arg("timer").none(false), keep_alive<1, 3>());
 }
 
 void Beam::Python::export_publisher_reactor(pybind11::module& module) {

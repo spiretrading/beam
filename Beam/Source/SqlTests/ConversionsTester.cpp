@@ -1,4 +1,6 @@
 #include <doctest/doctest.h>
+#include <Viper/MySql/QueryBuilder.hpp>
+#include <Viper/Sqlite3/QueryBuilder.hpp>
 #include "Beam/Sql/Conversions.hpp"
 
 using namespace Beam;
@@ -29,6 +31,16 @@ TEST_SUITE("SqlConversions") {
     auto raw = RawColumn(column.c_str(), column.size());
     auto result = FromSql<Sequence>()(raw);
     REQUIRE(result.get_ordinal() == sequence.get_ordinal());
+  }
+
+  TEST_CASE("fixed_string_literal") {
+    auto expression = literal(FixedString<16>("A'B\\C"));
+    auto sqlite = std::string();
+    Sqlite3::build_query(expression, sqlite);
+    REQUIRE(sqlite == "'A''B\\C'");
+    auto mysql = std::string();
+    MySql::build_query(expression, mysql);
+    REQUIRE(mysql == "\"A\\'B\\\\C\"");
   }
 
   TEST_CASE("fixed_string_from_raw_column") {

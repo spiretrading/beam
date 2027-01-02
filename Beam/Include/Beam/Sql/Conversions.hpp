@@ -88,8 +88,9 @@ namespace Viper {
 
   template<std::size_t N>
   struct ToSql<Beam::FixedString<N>> {
-    void operator ()(Beam::FixedString<N> value, std::string& column) const {
-      to_sql(std::string(value.get_data()), column);
+    void operator ()(const Beam::FixedString<N>& value, std::string& column,
+        auto... encode) const {
+      to_sql(std::string_view(value.get_data()), column, encode...);
     }
   };
 

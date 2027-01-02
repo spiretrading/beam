@@ -31,7 +31,7 @@ TEST_SUITE("SqlTranslator") {
         make_sql_query("p", typeid(int), ConstantExpression('x'));
       auto query = std::string();
       Viper::Sqlite3::build_query(translation, query);
-      REQUIRE(query == "\"x\"");
+      REQUIRE(query == "'x'");
     }
 
     SUBCASE("int") {
@@ -72,7 +72,7 @@ TEST_SUITE("SqlTranslator") {
         make_sql_query("p", typeid(int), ConstantExpression("hello_world"));
       auto query = std::string();
       Viper::Sqlite3::build_query(translation, query);
-      REQUIRE(query == "\"hello_world\"");
+      REQUIRE(query == "'hello_world'");
     }
 
     SUBCASE("time_duration") {

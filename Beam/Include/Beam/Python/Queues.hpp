@@ -7,6 +7,7 @@
 #include "Beam/Python/GilLock.hpp"
 #include "Beam/Python/GilRelease.hpp"
 #include "Beam/Python/PythonFunction.hpp"
+#include "Beam/Python/PythonSequencePublisher.hpp"
 #include "Beam/Python/QueueReader.hpp"
 #include "Beam/Python/QueueWriter.hpp"
 #include "Beam/Queues/Queue.hpp"
@@ -227,11 +228,9 @@ namespace Beam::Python {
       return;
     }
     export_publisher<T>(module, publisher_prefix);
-    using Guard = std::conditional_t<
-      std::is_same_v<S, std::vector<pybind11::object>>, GilLock, GilRelease>;
     auto get_snapshot = [] (SnapshotPublisher<T, S>& self) {
       auto snapshot = [&] {
-        auto guard = Guard();
+        auto release = GilRelease();
         return self.get_snapshot();
       }();
       if(snapshot) {
@@ -246,7 +245,7 @@ namespace Beam::Python {
         [] (SnapshotPublisher<T, S>& self, ScopedQueueWriter<T> writer) {
           auto snapshot = boost::optional<S>();
           {
-            auto guard = Guard();
+            auto release = GilRelease();
             self.monitor(std::move(writer), out(snapshot));
           }
           if(snapshot) {
@@ -283,10 +282,22 @@ namespace Beam::Python {
     }
     export_snapshot_publisher<T, S>(module, prefix);
     export_queue_writer<QueueWriter<T>>(module, prefix);
-    pybind11::class_<SequencePublisher<T, S>,
-        std::shared_ptr<SequencePublisher<T, S>>, SnapshotPublisher<T, S>,
-        QueueWriter<T>>(module, name.c_str(), pybind11::multiple_inheritance()).
-      def(pybind11::init());
+    using Sequence = std::conditional_t<std::is_same_v<
+      SequencePublisher<T, S>, SequencePublisher<pybind11::object>>,
+      PythonSequencePublisher, SequencePublisher<T, S>>;
+    auto binding = pybind11::class_<Sequence, std::shared_ptr<Sequence>,
+      SnapshotPublisher<T, S>, QueueWriter<T>>(
+        module, name.c_str(), pybind11::multiple_inheritance());
+    if constexpr(std::is_same_v<Sequence, PythonSequencePublisher>) {
+      binding.def(pybind11::init([] {
+        return std::shared_ptr<Sequence>(new Sequence(), [] (auto* publisher) {
+          auto lock = GilLock();
+          delete publisher;
+        });
+      }));
+    } else {
+      binding.def(pybind11::init());
+    }
   }
 
   /**

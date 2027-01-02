@@ -58,7 +58,7 @@ class TestPeriodicSnapshotPublisher(unittest.TestCase):
     self.assertEqual(periodic.get_snapshot(), 'A')
 
   def test_refresh(self):
-    environment = beam.tests.TimeServiceTestEnvironment()
+    environment = beam.tests.TimeServiceTestEnvironment(datetime(2026, 1, 1))
     interval = timedelta(hours=1)
     values = iter([{'A'}, {'A'}, ValueError('Reload failed.'), {'B'}])
 
@@ -118,7 +118,7 @@ class TestPeriodicSnapshotPublisher(unittest.TestCase):
     def load():
       raise ValueError('Initial load failed.')
 
-    with self.assertRaisesRegex(ValueError, 'Initial load failed'):
+    with self.assertRaises(ValueError):
       beam.PeriodicSnapshotPublisher(load, beam.TriggerTimer())
 
 

@@ -10,6 +10,7 @@
 #include "Beam/TimeService/TriggerTimer.hpp"
 
 using namespace Beam;
+using namespace boost;
 
 TEST_SUITE("PeriodicSnapshotPublisher") {
   TEST_CASE("snapshot_and_updates") {
@@ -22,7 +23,7 @@ TEST_SUITE("PeriodicSnapshotPublisher") {
       auto publisher = PeriodicSnapshotPublisher([&] {
         return value;
       }, &timer);
-      auto snapshot = boost::optional<int>();
+      auto snapshot = optional<int>();
       publisher.monitor(queue, out(snapshot));
       REQUIRE(snapshot.value() == 5);
       REQUIRE(!queue->try_pop());

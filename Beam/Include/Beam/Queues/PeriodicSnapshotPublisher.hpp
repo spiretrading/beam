@@ -69,7 +69,7 @@ namespace Beam {
         local_ptr_t<R> m_timer;
         StatePublisher<Type> m_publisher;
         TaskQueue m_tasks;
-        std::atomic_bool m_running;
+        std::atomic_bool m_is_running;
 
         template<Initializes<R> RF>
         State(Loader loader, RF&& timer);
@@ -163,7 +163,7 @@ namespace Beam {
     : m_loader(std::move(loader)),
       m_timer(std::forward<RF>(timer)),
       m_publisher(std::invoke(m_loader)),
-      m_running(true) {}
+      m_is_running(true) {}
 
   template<typename L, typename R> requires
     std::invocable<L&> && IsTimer<dereference_t<R>>
@@ -176,7 +176,7 @@ namespace Beam {
   void PeriodicSnapshotPublisher<L, R>::State::reload() {
     auto value = std::invoke(m_loader);
     m_publisher.with([&] (auto snapshot) {
-      if(!m_running) {
+      if(!m_is_running) {
         return;
       }
       if constexpr(is_comparable<Type>::value) {
@@ -184,7 +184,7 @@ namespace Beam {
           return;
         }
       }
-      if(m_running) {
+      if(m_is_running) {
         m_publisher.push(std::move(value));
       }
     });
@@ -194,7 +194,7 @@ namespace Beam {
     std::invocable<L&> && IsTimer<dereference_t<R>>
   void PeriodicSnapshotPublisher<L, R>::State::on_timer(
       Beam::Timer::Result result) {
-    if(result == Beam::Timer::Result::CANCELED || !m_running) {
+    if(result == Beam::Timer::Result::CANCELED || !m_is_running) {
       return;
     }
     if(result == Beam::Timer::Result::EXPIRED) {
@@ -205,7 +205,7 @@ namespace Beam {
       }
     }
     m_publisher.with([&] {
-      if(m_running) {
+      if(m_is_running) {
         m_timer->start();
       }
     });
@@ -215,7 +215,7 @@ namespace Beam {
     std::invocable<L&> && IsTimer<dereference_t<R>>
   void PeriodicSnapshotPublisher<L, R>::close() {
     m_state->m_publisher.with([&] {
-      m_state->m_running = false;
+      m_state->m_is_running = false;
     });
     m_state->m_tasks.close();
     if(get_current_routine().get_id() == m_routine->get_id()) {

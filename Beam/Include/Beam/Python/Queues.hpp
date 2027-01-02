@@ -85,6 +85,15 @@ namespace Beam::Python {
    */
   void export_publisher_reactor(pybind11::module& module);
 
+  /** Makes a queue that releases its Python objects with the GIL held. */
+  template<typename T>
+  std::shared_ptr<T> make_python_queue() {
+    return std::shared_ptr<T>(new T(), [] (auto* queue) {
+      auto lock = GilLock();
+      delete queue;
+    });
+  }
+
   /**
    * Exports the generic Queue class.
    * @param module The module to export to.
@@ -96,10 +105,15 @@ namespace Beam::Python {
     if(pybind11::hasattr(module, name.c_str())) {
       return;
     }
-    pybind11::class_<T, std::shared_ptr<T>, AbstractQueue<typename T::Target>>(
-      module, name.c_str(), pybind11::multiple_inheritance()).
-      def(pybind11::init()).
-      def("pop", &T::pop, pybind11::call_guard<GilRelease>());
+    auto binding = pybind11::class_<T, std::shared_ptr<T>,
+      AbstractQueue<typename T::Target>>(
+        module, name.c_str(), pybind11::multiple_inheritance());
+    if constexpr(std::is_same_v<T, Queue<pybind11::object>>) {
+      binding.def(pybind11::init(&make_python_queue<T>));
+    } else {
+      binding.def(pybind11::init());
+    }
+    binding.def("pop", &T::pop, pybind11::call_guard<GilRelease>());
   }
 
   /**
@@ -299,12 +313,7 @@ namespace Beam::Python {
       SnapshotPublisher<T, S>, QueueWriter<T>>(
         module, name.c_str(), pybind11::multiple_inheritance());
     if constexpr(std::is_same_v<Sequence, PythonSequencePublisher>) {
-      binding.def(pybind11::init([] {
-        return std::shared_ptr<Sequence>(new Sequence(), [] (auto* publisher) {
-          auto lock = GilLock();
-          delete publisher;
-        });
-      }));
+      binding.def(pybind11::init(&make_python_queue<Sequence>));
     } else {
       binding.def(pybind11::init());
     }

@@ -85,7 +85,10 @@ namespace Beam::Python {
    */
   void export_publisher_reactor(pybind11::module& module);
 
-  /** Makes a queue that releases its Python objects with the GIL held. */
+  /**
+   * Makes a queue that releases its Python objects with the GIL held.
+   * @tparam T The type of queue to construct.
+   */
   template<typename T>
   std::shared_ptr<T> make_python_queue() {
     return std::shared_ptr<T>(new T(), [] (auto* queue) {
@@ -240,6 +243,8 @@ namespace Beam::Python {
   /**
    * Exports a SnapshotPublisher that shares its Publisher base with other
    * snapshot types.
+   * @tparam T The type of data published.
+   * @tparam S The type of snapshot stored.
    * @param module The module to export to.
    * @param publisher_prefix The prefix of the Publisher base.
    * @param snapshot_prefix The prefix of the SnapshotPublisher.
@@ -283,6 +288,8 @@ namespace Beam::Python {
 
   /**
    * Exports the generic SnapshotPublisher class.
+   * @tparam T The type of data published.
+   * @tparam S The type of snapshot stored.
    * @param module The module to export to.
    * @param prefix The prefix used when forming the type names.
    */

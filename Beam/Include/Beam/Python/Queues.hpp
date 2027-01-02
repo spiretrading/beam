@@ -1,6 +1,7 @@
 #ifndef BEAM_PYTHON_QUEUES_HPP
 #define BEAM_PYTHON_QUEUES_HPP
 #include <string>
+#include <type_traits>
 #include <pybind11/pybind11.h>
 #include "Beam/Python/AbstractQueue.hpp"
 #include "Beam/Python/GilLock.hpp"
@@ -52,6 +53,12 @@ namespace Beam::Python {
    * @param module The module to export to.
    */
   void export_base_queue(pybind11::module& module);
+
+  /**
+   * Exports the PeriodicSnapshotPublisher class.
+   * @param module The module to export to.
+   */
+  void export_periodic_snapshot_publisher(pybind11::module& module);
 
   /**
    * Exports the generic Publisher class.
@@ -206,18 +213,32 @@ namespace Beam::Python {
   void export_routine_task_queue(pybind11::module& module);
 
   /**
-   * Exports the generic SnapshotPublisher class.
+   * Exports a SnapshotPublisher that shares its Publisher base with other
+   * snapshot types.
    * @param module The module to export to.
-   * @param prefix The prefix used when forming the type name.
+   * @param publisher_prefix The prefix of the Publisher base.
+   * @param snapshot_prefix The prefix of the SnapshotPublisher.
    */
   template<typename T, typename S>
-  void export_snapshot_publisher(
-      pybind11::module& module, const std::string& prefix) {
-    auto name = prefix + "SnapshotPublisher";
+  void export_snapshot_publisher(pybind11::module& module,
+      const std::string& publisher_prefix, const std::string& snapshot_prefix) {
+    auto name = snapshot_prefix + "SnapshotPublisher";
     if(pybind11::hasattr(module, name.c_str())) {
       return;
     }
-    export_publisher<T>(module, prefix);
+    export_publisher<T>(module, publisher_prefix);
+    using Guard = std::conditional_t<
+      std::is_same_v<S, std::vector<pybind11::object>>, GilLock, GilRelease>;
+    auto get_snapshot = [] (SnapshotPublisher<T, S>& self) {
+      auto snapshot = [&] {
+        auto guard = Guard();
+        return self.get_snapshot();
+      }();
+      if(snapshot) {
+        return pybind11::cast(*snapshot);
+      }
+      return pybind11::object();
+    };
     pybind11::class_<SnapshotPublisher<T, S>,
         std::shared_ptr<SnapshotPublisher<T, S>>, Publisher<T>>(
           module, name.c_str(), pybind11::multiple_inheritance()).
@@ -225,7 +246,7 @@ namespace Beam::Python {
         [] (SnapshotPublisher<T, S>& self, ScopedQueueWriter<T> writer) {
           auto snapshot = boost::optional<S>();
           {
-            auto release = GilRelease();
+            auto guard = Guard();
             self.monitor(std::move(writer), out(snapshot));
           }
           if(snapshot) {
@@ -233,16 +254,19 @@ namespace Beam::Python {
           }
           return pybind11::object();
         }).
-      def("get_snapshot", [] (SnapshotPublisher<T, S>& self) {
-        auto snapshot = [&] {
-          auto release = GilRelease();
-          return self.get_snapshot();
-        }();
-        if(snapshot) {
-          return pybind11::cast(*snapshot);
-        }
-        return pybind11::object();
-      });
+      def_property_readonly("snapshot", get_snapshot).
+      def("get_snapshot", get_snapshot);
+  }
+
+  /**
+   * Exports the generic SnapshotPublisher class.
+   * @param module The module to export to.
+   * @param prefix The prefix used when forming the type names.
+   */
+  template<typename T, typename S>
+  void export_snapshot_publisher(
+      pybind11::module& module, const std::string& prefix) {
+    export_snapshot_publisher<T, S>(module, prefix, prefix);
   }
 
   /**

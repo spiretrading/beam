@@ -8,6 +8,7 @@
 #include "Beam/Python/GilRelease.hpp"
 #include "Beam/Python/PythonException.hpp"
 #include "Beam/Python/PythonFunction.hpp"
+#include "Beam/Python/PythonPeriodicSnapshotPublisher.hpp"
 #include "Beam/Python/PythonRoutineTaskQueue.hpp"
 #include "Beam/Python/QueueWriter.hpp"
 #include "Beam/Queues/BaseQueue.hpp"
@@ -73,6 +74,18 @@ void Beam::Python::export_base_queue(pybind11::module& module) {
       call_guard<GilRelease>());
 }
 
+void Beam::Python::export_periodic_snapshot_publisher(
+    pybind11::module& module) {
+  using Publisher = PythonPeriodicSnapshotPublisher;
+  export_snapshot_publisher<object, SharedObject>(module, "", "Object");
+  class_<Publisher, std::shared_ptr<Publisher>,
+      SnapshotPublisher<object, SharedObject>>(
+        module, "PeriodicSnapshotPublisher").
+    def(pybind11::init(&make_python_shared<Publisher,
+      const PythonFunction<SharedObject ()>&, const Timer&>),
+      arg("loader"), arg("timer"), keep_alive<1, 3>());
+}
+
 void Beam::Python::export_publisher_reactor(pybind11::module& module) {
   module.def("monitor", [] (Publisher<object>& publisher) {
     return shared_box(publisher_reactor(std::move(publisher)));
@@ -91,6 +104,7 @@ void Beam::Python::export_queues(pybind11::module& module) {
   export_queue_suite<object>(module, "");
   export_queue_suite<std::function<void ()>>(module, "VoidFunction");
   export_sequence_publisher<object>(module, "");
+  export_periodic_snapshot_publisher(module);
   export_routine_task_queue(module);
   export_task_queue(module);
   module.def("flush", [] (QueueReader<object>& queue, list l) {

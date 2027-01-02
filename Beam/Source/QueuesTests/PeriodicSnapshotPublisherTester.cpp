@@ -1,3 +1,4 @@
+#include <latch>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -42,6 +43,30 @@ TEST_SUITE("PeriodicSnapshotPublisher") {
     REQUIRE(events->try_pop().value() == Timer::Result::CANCELED);
     REQUIRE(queue->is_broken());
     REQUIRE(subscriber->is_broken());
+  }
+
+  TEST_CASE("snapshot_during_restart") {
+    struct RestartTimer : TriggerTimer {
+      std::latch m_starts = std::latch(2);
+
+      void start() {
+        m_starts.count_down();
+        TriggerTimer::start();
+      }
+    };
+    auto timer = RestartTimer();
+    auto publisher = PeriodicSnapshotPublisher([count = 0] () mutable {
+      return ++count;
+    }, &timer);
+    auto snapshot = optional<int>();
+    timer.get_publisher().monitor(callback<Timer::Result>([&] (auto result) {
+      if(result == Timer::Result::EXPIRED) {
+        timer.m_starts.wait();
+        snapshot = publisher.get_snapshot();
+      }
+    }));
+    timer.trigger();
+    REQUIRE(snapshot.value() == 2);
   }
 
   TEST_CASE("destruction_during_reload") {
@@ -97,7 +122,8 @@ TEST_SUITE("PeriodicSnapshotPublisher") {
     auto ready = Async<void>();
     auto release = Async<void>();
     auto load = [&, count = 0] () mutable {
-      if(++count == 2) {
+      ++count;
+      if(count == 2) {
         ready.get_eval().set();
         release.get();
       }

@@ -4,6 +4,7 @@
 #include <concepts>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <type_traits>
 #include <vector>
 #include "Beam/Queues/StatePublisher.hpp"
@@ -66,6 +67,7 @@ namespace Beam {
       struct is_comparable<std::vector<T, A>> : is_comparable<T> {};
       struct State {
         Loader m_loader;
+        mutable std::mutex m_timer_mutex;
         local_ptr_t<R> m_timer;
         StatePublisher<Type> m_publisher;
         TaskQueue m_tasks;
@@ -204,11 +206,10 @@ namespace Beam {
         BEAM_LOG_CURRENT_EXCEPTION("Failed to reload snapshot.");
       }
     }
-    m_publisher.with([&] {
-      if(m_is_running) {
-        m_timer->start();
-      }
-    });
+    auto lock = std::lock_guard(m_timer_mutex);
+    if(m_is_running) {
+      m_timer->start();
+    }
   }
 
   template<typename L, typename R> requires
@@ -221,6 +222,7 @@ namespace Beam {
     if(get_current_routine().get_id() == m_routine->get_id()) {
       m_routine->detach();
     }
+    auto lock = std::lock_guard(m_state->m_timer_mutex);
     m_state->m_timer->cancel();
   }
 }
